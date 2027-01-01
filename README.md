@@ -19,7 +19,7 @@ FIFO-varelager (inventory ledger) for WooCommerce-butikker, bygget som et Postgr
 | 6 | Bark: installasjon + UI i bark-internal-web | 🚧 |
 | 7 | Skarpekniver | ⏳ |
 
-Siste versjon: **v0.13.0** — batch og utløpsdato (spec §6.11): batchnummer og utløpsdato på varemottak, uttak med tidligste utløp først, utgått vare tas automatisk ut av det som selges på nett, utløpsliste, avskriving per batch og sporing av hvilke ordre som fikk en batch. Forrige: v0.12.0 — margin per salg (§6.9) og landed cost (§6.10).
+Siste versjon: **v0.14.0** — vedlegg på innkjøpsdokumenter (spec §6.12): PDF, bilde, EHF/XML, CSV og Excel kan lastes opp over API-et på innkjøpsordre, varemottak og landed cost (rå body, multipart eller base64), og innkjøpsordre/mottak kan adresseres med nummer (`PO-01401`) i stedet for uuid. Agent-guiden dekker hele innkjøpet fra bestilling til mottak. Forrige: v0.13.0 — batch og utløpsdato (§6.11).
 
 ## Kom i gang
 

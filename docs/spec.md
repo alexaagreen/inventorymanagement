@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.13.0 implementert**. Nye deler er merket med versjonen de kom i (siste: batch og utløpsdato, §6.11). Opprinnelig dato: 2026-10-07. Eier: Alexander.
+Status: **v0.14.0 implementert**. Nye deler er merket med versjonen de kom i (siste: vedlegg på innkjøpsdokumenter, §6.12). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -435,6 +435,8 @@ Tynt lag: valider input (zod), kall RPC via `pg`, returnér JSON. Ingen forretni
 | `VALIDATION` | 400 |
 | `UNAUTHORIZED` | 401 |
 | `ITEM_NOT_FOUND`, `LOCATION_NOT_FOUND`, `PO_NOT_FOUND`, `NOT_FOUND`, `LOT_NOT_FOUND` (v0.13.0) | 404 |
+| `ATTACHMENT_TOO_LARGE` (v0.14.0) | 413 |
+| `UNSUPPORTED_MEDIA_TYPE` (v0.14.0) | 415 |
 | `DUPLICATE_REF` (kun når `on_conflict=error`) | 409 |
 | `LAYER_CONSUMED`, `PO_LOCKED`, `ALREADY_REVERSED`, `LANDED_COST_POSTED` (v0.12.0), `LOT_CONFLICT` (v0.13.0) | 409 |
 | `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID`, `LOT_REQUIRED` (v0.13.0) | 422 |
@@ -511,8 +513,10 @@ POST   /purchase-orders/:id/status             { status: 'sent'|'cancelled'|'clo
 POST   /purchase-orders/:id/receive            { receive_purchase_order-input }     → 201 goods_receipt (+ movements)
 GET    /receipts?po_id=&from=&to=              ; GET /receipts/:id ; POST /receipts/:id/reverse { by, note }
 GET    /purchase-orders/on-order?sku=          → [{ sku, po_number, qty_open, expected_at }]
+POST   /purchase-orders/:id/attachments        fil (PDF m.m.) på PO, mottak og landed cost — se §6.12 (v0.14.0)
 GET    /fx/norges-bank?currency=JPY&date=      → { currency, rate, quoted, per_units, date, requested_date, source }
 ```
+`:id` er uuid eller dokumentnummer (`PO-01401`, `GR-000123`) fra v0.14.0.
 
 **Hvilke varer som følges (v0.6.0, migrasjon 0091).** `inv.settings.track_stock_mode` = `woo_manage_stock`
 (standard: følger Woo `manage_stock`) eller `all` (alt følges). `track_exclude_category_slugs` = kommaseparerte
@@ -928,6 +932,81 @@ Varer uten batch trenger ingen endring. UI (per butikk): batch + utløpsdato på
 
 **Ikke med:** serienummer, sperring/karantene av batch, automatisk avskriving av utgått vare (gjøres av et menneske),
 og buffer før utløp («ta ut av salg N dager før dato») — sistnevnte er en liten utvidelse av regel 7 hvis det trengs.
+
+### 6.12 Vedlegg på innkjøpsdokumenter — og hele innkjøpet over API (v0.14.0, migrasjon 0102)
+
+**Hvorfor:** en ordrebekreftelse, en leverandørfaktura, en pakkseddel eller en fraktfaktura hører sammen med dokumentet den
+gjelder. Fra v0.14.0 kan en fil legges ved en innkjøpsordre, et varemottak eller en landed cost over API-et, slik at en agent
+som leser en faktura kan føre innkjøpet **og** arkivere fakturaen på samme sted — uten UI.
+
+**Datamodell.** `inv.attachment`: `id`, `ref_type` (`purchase_order` | `goods_receipt` | `landed_cost`), `ref_id`, `kind`,
+`filename`, `content_type`, `size_bytes`, `sha256`, `content` (bytea), `url`, `note`, `created_by`, `created_at`,
+`deleted_at`, `deleted_by`. Filen ligger i databasen (`content`), så modulen trenger ingen fillagring og filene følger
+databasens backup. En fil som bor et annet sted legges ved som lenke (`url`, kun https) — det er også veien for filer over
+størrelsesgrensen. Vedlegg er ikke ledger-data: de rører aldri beholdning, kost eller status, og kan legges på et dokument i
+hvilken som helst status.
+
+`kind`: `purchase_order` (vår bestilling slik den ble sendt) | `order_confirmation` | `invoice` | `packing_slip` | `freight` |
+`customs` | `other` (standard).
+
+**Regler (håndheves i `inv.add_attachment`).**
+1. Maks størrelse: `inv.settings.attachment_max_bytes`, standard 4 MiB (Vercel tar maks 4,5 MB per forespørsel). Over → `413 ATTACHMENT_TOO_LARGE`.
+   JSON med base64 er en tredjedel større enn filen, så der er den praktiske grensen på Vercel ca. 3,3 MB — bruk rå body eller multipart.
+2. Tillatte typer: `inv.settings.attachment_content_types` — PDF, JPEG, PNG, WebP, HEIC, XML (EHF), CSV, tekst og xlsx. Annet
+   → `415 UNSUPPORTED_MEDIA_TYPE`. HTML og SVG er bevisst ikke med (de kan kjøre skript på det interne domenet).
+3. Innholdet må være det typen sier: en «PDF» uten `%PDF-`, eller en PNG/JPEG uten riktig signatur → `400 VALIDATION`.
+4. Idempotent per dokument på filens sha256: samme fil på samme dokument en gang til gir samme rad tilbake med
+   `duplicate: true` (HTTP 200 i stedet for 201). Samme lenke likeså. Trygt å prøve på nytt.
+5. Sletting fjerner innholdet, men raden står igjen som spor (`deleted_at`, `deleted_by`, filnavn, sha256). En slettet fil kan legges ved på nytt.
+6. Filnavn renses (ingen sti, ingen kontrolltegn, maks 200 tegn).
+
+**HTTP.**
+```
+POST   /purchase-orders/:id/attachments[?filename=&kind=&note=]     → 201 vedlegg (200 ved duplikat)
+POST   /receipts/:id/attachments        POST /landed-costs/:id/attachments            (samme)
+GET    /purchase-orders/:id/attachments  (og /receipts/…, /landed-costs/…)             → { data: [vedlegg] }
+GET    /attachments/:id                  → metadata
+GET    /attachments/:id/content[?download=1]   → selve filen (PDF/bilde vises i nettleseren, resten lastes ned; lenke → 302)
+DELETE /attachments/:id                  → vedlegget med deleted_at/deleted_by
+```
+Opplasting tas imot i tre former, så curl, agenter og nettlesere alle har en enkel vei:
+
+| Form | Slik |
+|---|---|
+| Rå body | `Content-Type: application/pdf`, filen som body, filnavn i `?filename=` (eller `Content-Disposition` / `x-filename`) |
+| `multipart/form-data` | én fil-del (valgfritt feltnavn) + tekstfeltene `kind`, `note`, `filename` — `curl -F kind=invoice -F file=@faktura.pdf` |
+| JSON | `{ filename, content_base64, content_type?, kind?, note? }` — eller lenke: `{ url, filename?, kind?, note? }` |
+
+Mangler typen (eller er den `application/octet-stream`) utledes den av filendelsen. Vedlegget returneres som
+`{ id, ref_type, ref_id, kind, filename, content_type, size_bytes, sha256, url, content_path, note, created_by, created_at,
+deleted_at, deleted_by }` — aldri med innholdet. `GET /purchase-orders/:id`, `/receipts/:id` og `/landed-costs/:id` har
+`attachments[]` med samme form.
+
+Rutene har `bodyParser: false` (Next sin standardgrense er 1 MB) og leser strømmen selv, med avbrudd når grensen passeres.
+Nedlasting sender `X-Content-Type-Options: nosniff`; bare PDF og bilder vises inline.
+
+**Nummer i stedet for uuid.** Alle ruter med `:id` under `/purchase-orders`, `/receipts` og `/landed-costs` tar nå enten
+uuid eller dokumentnummeret (`PO-01401`, `GR-000123`) — `POST /purchase-orders/PO-01401/receive`. Oppslaget gjøres av
+`inv._find_document(ref_type, ref)`.
+
+**Hele innkjøpet over API** (alt fantes fra før unntatt vedlegg og nummer i URL; agent-guiden `GET /guide` lister nå hvert steg):
+```
+1. POST /purchase-orders                       { supplier_name | supplier_id, currency, fx_rate, expected_at, lines }   → utkast med PO-nummer
+2. POST /purchase-orders/<PO>/attachments      ordrebekreftelsen (PDF)
+3. PATCH /purchase-orders/<PO>                 rett linjer/pris etter ordrebekreftelsen (til første mottak)
+4. POST /purchase-orders/<PO>/status           { status: "sent" }           → teller som «i bestilling»
+5. POST /purchase-orders/<PO>/receive          { lines: [{ sku, qty, unit_cost?, lot?, expires_on? }] }   → varemottak (GR), varene på lager
+6. POST /receipts/<GR>/attachments             pakkseddel / bilde av leveransen
+7. POST /landed-costs                          { amount, po: "<PO>" } + POST /landed-costs/<id>/attachments (fraktfakturaen)
+8. POST /purchase-orders/<PO>/status           { status: "closed" } når resten ikke kommer;  POST /receipts/<GR>/reverse ved feilføring
+```
+
+**Ved innføring i en butikk:** kjør migrasjon 0102 og installer API-et. Ingen ny env, ingen ny avhengighet. Butikkens
+`middleware.js` må slippe `/api/inventory/` gjennom som før. UI (per butikk): en «Vedlegg»-boks på PO og mottak —
+`uploadAttachment(doc, id, file, { kind })` og `attachmentUrl(vedlegg)` i `lib/inventory/client.js`.
+
+**Ikke med:** lesing/tolking av PDF-en (det gjør agenten, og fører resultatet med `match-lines` → `POST /purchase-orders`),
+virusskanning, versjonering av samme fil, og vedlegg på justeringer/overføringer.
 
 ---
 

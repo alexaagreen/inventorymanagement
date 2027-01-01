@@ -1,4 +1,4 @@
-// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Read queries for the list endpoints. No business logic — only filters,
 // sorting and keyset pagination over the views in schema `inv`.
@@ -300,6 +300,25 @@ export async function getDoc(kind, id) {
     landed_cost: '_landed_cost_json' }[kind];
   const rows = await sql(`select inv.${fn}($1::uuid) as d`, [id]);
   return rows[0]?.d || null;
+}
+
+const DOC_NOT_FOUND = {
+  purchase_order: ['PO_NOT_FOUND', 'purchase order not found'],
+  goods_receipt: ['NOT_FOUND', 'goods receipt not found'],
+  landed_cost: ['NOT_FOUND', 'landed cost not found'],
+};
+
+/**
+ * v0.14.0 — a purchase order, goods receipt or landed cost addressed by uuid OR number
+ * ("PO-01401", "GR-000123") → its uuid. Throws PO_NOT_FOUND / NOT_FOUND.
+ */
+export async function requireDocId(refType, ref) {
+  const r = String((Array.isArray(ref) ? ref[0] : ref) ?? '').trim();
+  const [code, message] = DOC_NOT_FOUND[refType];
+  if (!r) throw new InventoryError('VALIDATION', 'id is required', { field: 'id' });
+  const [row] = await sql('select inv._find_document($1, $2) as id', [refType, r]);
+  if (!row?.id) throw new InventoryError(code, message, { id: r });
+  return row.id;
 }
 
 // ── Suppliers ──────────────────────────────────────────────────────────────
