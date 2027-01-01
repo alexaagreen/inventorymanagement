@@ -1,11 +1,11 @@
-// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Machine-readable guide for AI agents and scripts: GET /api/inventory/guide (JSON) or
 // GET /api/inventory/guide?format=md (Markdown). Also served at GET /api/inventory. Keep it short, concrete and in sync with the routes.
 
 export const GUIDE = {
   name: 'inventory-ledger API',
-  version: '0.13.0',
+  version: '0.14.0',
   guide: 'GET /api/inventory/guide (JSON) or /api/inventory/guide?format=md',
   about: 'FIFO stock ledger. The ledger is master for stock; WooCommerce is master for products. All amounts are NOK unless a currency is given. Quantities are in the units we stock and sell.',
   auth: {
@@ -19,6 +19,8 @@ export const GUIDE = {
     'Dates: ISO 8601. Periods are [from, to); movement summaries default to the last 90 days.',
     'A supplier can be addressed by uuid, code or name (case-insensitive, URL-encoded) wherever :supplier appears.',
     'Errors: { error: { code, message, details } } with HTTP 400/404/409/422.',
+    'A purchase order, goods receipt or landed cost can be addressed by uuid or by number (PO-01401, GR-000123) wherever :id appears.',
+    'Files: POST …/:id/attachments takes the file as the raw body (Content-Type: application/pdf, ?filename=), as multipart/form-data, or as JSON { filename, content_base64 }. Max size is inv.settings.attachment_max_bytes (4 MB); attach larger files as { url }.',
     'Lots: receipt, adjustment, transfer, opening-balance and sale lines accept { lot?, expires_on? }. Out without a lot = earliest expiry first; with a lot = that lot only.',
   ],
   read: [
@@ -33,8 +35,13 @@ export const GUIDE = {
     { method: 'GET', path: '/api/inventory/stock/:sku', returns: 'one item: stock per location, FIFO layers, suppliers[], last purchase' },
     { method: 'GET', path: '/api/inventory/items', params: 'q, active, track_stock, limit, cursor', returns: 'item register (sku, name, Woo ids)' },
     { method: 'GET', path: '/api/inventory/movements', params: 'sku, skus, type, kind, location, ref_type, ref_id, from, to, q, limit, cursor, format=csv|xlsx|pdf', returns: 'the full movement journal' },
-    { method: 'GET', path: '/api/inventory/purchase-orders', params: 'status, supplier_id, q, from, to', returns: 'purchase orders' },
-    { method: 'GET', path: '/api/inventory/purchase-orders/:id', returns: 'one PO with lines (qty in units, packs × pack_qty when ordered in packs) and receipts' },
+    { method: 'GET', path: '/api/inventory/purchase-orders', params: 'status=draft,sent,partially_received,received,closed,cancelled, supplier_id, q, from, to, limit, cursor, format=csv|xlsx|pdf', returns: 'purchase orders' },
+    { method: 'GET', path: '/api/inventory/purchase-orders/:id', returns: 'one PO with lines (id, sku, qty_ordered, qty_received, qty_open; packs × pack_qty when ordered in packs), receipts[], attachments[] and totals' },
+    { method: 'GET', path: '/api/inventory/purchase-orders/on-order', params: 'sku | skus=A,B', returns: 'open quantity per SKU and PO: sku, po_number, qty_open, expected_at' },
+    { method: 'GET', path: '/api/inventory/receipts', params: 'po_id, from, to, limit, cursor', returns: 'goods receipts' },
+    { method: 'GET', path: '/api/inventory/receipts/:id', returns: 'one goods receipt with lines (qty, unit_cost, unit_cost_base), movements[] and attachments[]' },
+    { method: 'GET', path: '/api/inventory/purchase-orders/:id/attachments', returns: 'files on the PO: id, kind, filename, content_type, size_bytes, sha256, content_path | url, note, created_by, created_at. Same for /receipts/:id/attachments and /landed-costs/:id/attachments' },
+    { method: 'GET', path: '/api/inventory/attachments/:id/content', params: 'download=1', returns: 'the file itself (binary, with its Content-Type); a link attachment answers 302 to its url. GET /attachments/:id returns the metadata' },
     { method: 'GET', path: '/api/inventory/valuation', returns: 'stock value' },
     { method: 'GET', path: '/api/inventory/reports/cogs', params: 'from, to', returns: 'cost of goods sold' },
     { method: 'GET', path: '/api/inventory/reports/sale-costs', params: 'from, to (on sold_at), source, order_id, order_ids=1,2, sku, skus, location, estimated=1, changed_since, limit, cursor, format=csv|xlsx|pdf',
@@ -60,7 +67,21 @@ export const GUIDE = {
     { method: 'POST', path: '/api/inventory/landed-costs/:id/reverse', body: '{ note? }', returns: 'takes the allocation out again' },
     { method: 'POST', path: '/api/inventory/month-close', body: '{ period: "YYYY-MM", recalculate?: true } | { all_missing: true }', returns: 'close a completed month (or every missing one); recalculate replaces a close and keeps the old totals in history' },
     { method: 'POST', path: '/api/inventory/suppliers/:supplier/match-lines', body: '{ lines: [{ supplier_sku?, gtin?, description?, qty, net_amount? }] }', returns: 'invoice preview (no writes): sku per line, units, unit cost, ready-made po_line; unmatched lines need a sku once' },
-    { method: 'POST', path: '/api/inventory/purchase-orders', body: '{ supplier_id, supplier_ref?, lines: [{ sku, qty, unit_cost } | { sku|supplier_sku|gtin, packs, pack_qty?, pack_price }] }', returns: 'the PO (draft)' },
+    { method: 'POST', path: '/api/inventory/purchase-orders', body: '{ supplier_id | supplier_name, supplier_ref?, currency?, fx_rate?, location?, order_date?, expected_at?, note?, lines: [{ sku, qty, unit_cost, landed_cost_per_unit?, note? } | { sku|supplier_sku|gtin, packs, pack_qty?, pack_price }] }',
+      returns: 'the PO (status draft) with its number. unit_cost is in the PO currency; fx_rate = NOK per 1 unit of the currency' },
+    { method: 'PATCH', path: '/api/inventory/purchase-orders/:id', body: '{ supplier_ref?, currency?, fx_rate?, location?, expected_at?, note?, lines?: [...] }',
+      returns: 'the PO. lines replaces ALL lines. Allowed while draft, or sent with nothing received; after that 409 PO_LOCKED' },
+    { method: 'POST', path: '/api/inventory/purchase-orders/:id/status', body: '{ status: "sent" | "cancelled" | "closed" | "draft" }',
+      returns: 'the PO. draft→sent (the order is placed; counts as on order), sent→draft and draft|sent→cancelled (only with nothing received), partially_received|received→closed (the rest is not coming). Anything else: 422 PO_STATUS_INVALID' },
+    { method: 'POST', path: '/api/inventory/purchase-orders/:id/receive', body: '{ received_at?, location?, fx_rate?, note?, allow_over_receipt?, lines: [{ sku | po_line_id, qty, unit_cost?, landed_cost_per_unit?, lot?, expires_on?, note? }] }',
+      returns: 'the goods receipt (GR number, lines, movements) + purchase_order. Puts the units in stock at unit_cost × fx_rate + landed_cost_per_unit. Only the lines and quantities that arrived — the PO becomes partially_received or received. PO must be sent. More than ordered: 422 OVER_RECEIPT unless allow_over_receipt' },
+    { method: 'POST', path: '/api/inventory/receipts/:id/reverse', body: '{ note? }', returns: 'takes a goods receipt out of stock again (wrong quantity, wrong PO). 409 LAYER_CONSUMED when the units are already sold — make an adjustment instead' },
+    { method: 'POST', path: '/api/inventory/purchase-orders/:id/attachments', params: 'filename, kind=purchase_order|order_confirmation|invoice|packing_slip|freight|customs|other, note',
+      body: 'the file as the raw body with its Content-Type (application/pdf, image/jpeg|png|webp|heic, application/xml, text/csv, xlsx) | multipart/form-data with one file | { filename, content_base64, content_type?, kind?, note? } | { url, filename?, kind?, note? }',
+      returns: '201 the attachment (id, sha256, content_path). The same file on the same document again: 200 with duplicate=true. 413 ATTACHMENT_TOO_LARGE, 415 UNSUPPORTED_MEDIA_TYPE' },
+    { method: 'POST', path: '/api/inventory/receipts/:id/attachments', body: 'as for purchase orders', returns: 'a file on a goods receipt (packing slip, photo of the delivery)' },
+    { method: 'POST', path: '/api/inventory/landed-costs/:id/attachments', body: 'as for purchase orders', returns: 'a file on a landed cost (the freight or customs invoice)' },
+    { method: 'DELETE', path: '/api/inventory/attachments/:id', returns: 'removes the file; the row stays as the trail (deleted_at, deleted_by)' },
     { method: 'POST', path: '/api/inventory/items/:sku/suppliers', body: '{ supplier, supplier_sku?, pack_qty?, pack_name?, pack_gtin?, preferred? }', returns: 'link an item to a supplier' },
   ],
   kinds: { innkjop: 'purchase_receipt, opening_balance', salg: 'sale, sale_return', justering: 'adjustment_in, adjustment_out, write_off', flytting: 'transfer_in, transfer_out', reversering: 'reversal' },
@@ -84,6 +105,9 @@ export const GUIDE = {
     { ask: 'Write off an expired lot', call: 'POST /adjustments { reason: "utgått", write_off: true, lines: [{ sku, new_qty: 0, lot: "<lot>" }] }' },
     { ask: 'Receive goods with a best-before date', call: 'POST /purchase-orders/:id/receive { lines: [{ sku, qty, lot?: "<batch no>", expires_on: "2027-03-31" }] } — one line per lot; lot defaults to the date' },
     { ask: 'Which orders got lot B-77? (recall)', call: 'GET /api/inventory/lots?q=B-77  then  GET /api/inventory/lots/<lot_id> and read movements[] where direction=out' },
+    { ask: 'Order goods and receive them, all over the API', call: '1) POST /purchase-orders { supplier_name, currency, fx_rate, expected_at, lines }  2) POST /purchase-orders/<PO number>/attachments (the order confirmation PDF)  3) POST /purchase-orders/<PO number>/status { status: "sent" }  4) when the goods arrive: POST /purchase-orders/<PO number>/receive { lines: [{ sku, qty }] }  5) POST /receipts/<GR number>/attachments (packing slip)  6) freight invoice: POST /landed-costs { amount, po: "<PO number>" }' },
+    { ask: 'Attach a PDF to a purchase order', call: 'curl -X POST "$API/purchase-orders/PO-01401/attachments?filename=ordrebekreftelse.pdf&kind=order_confirmation" -H "Authorization: Bearer $KEY" -H "Content-Type: application/pdf" --data-binary @ordrebekreftelse.pdf   (or: -F kind=invoice -F file=@faktura.pdf)' },
+    { ask: 'What is still to arrive on a PO?', call: 'GET /api/inventory/purchase-orders/PO-01401 and read lines[].qty_open — or GET /purchase-orders/on-order?sku=<sku>' },
     { ask: 'Enter a supplier invoice', call: '1) GET /suppliers/<supplier> and follow rules[]  2) POST /suppliers/<supplier>/match-lines  3) POST /purchase-orders with the matched po_line[]s' },
   ],
 };

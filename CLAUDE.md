@@ -69,9 +69,11 @@ og snakker bare HTTP mot `/api/inventory/*`.
 | `migrations/0098_inv_month_close.sql` | v0.11.0 månedsslutt: `_stock_as_of(at)`, `month_close`/`month_close_line`, `close_month`, `close_due_months` (spec §6.8) |
 | `migrations/0100_inv_margin_landed_cost.sql` | v0.12.0: margin per salg — `v_sale_line_cost` (kost per ordrelinje), `v_sale_cost_source` (sporing til mottak/PO/leverandør), `v_consumption_source`, `v_sale_movement`, `_root_layer` (spec §6.9). Landed cost i ettertid — `landed_cost`/`landed_cost_line`, `create/preview/reverse_landed_cost`, `_apply_landed_delta`; `cogs_correction.reason/landed_cost_id`; `reverse_goods_receipt` nekter mottak med bokført landed cost; `record_sale_return` lagrer hvilket salg som returneres (spec §6.10) |
 | `migrations/0101_inv_lots_expiry.sql` | v0.13.0: batch og utløpsdato — `inv.lot`, `item.lot_tracked`, `cost_layer.lot_id` (avledede lag arver via `source_layer_id`), uttak tidligste utløp først (salg tar utgått sist), navngitt batch på justering/overføring/salg, `v_lot`/`v_lot_stock`/`v_lot_movement`, utgått vare ikke i `available`, `expire_lots()` (kalt av `list_stock_push_due`), `get_lot`/`update_lot`. Erstatter `_post_in`/`_post_out` (ny siste parameter `p_lot_id`), `receive_purchase_order`, `create_adjustment`, `create_transfer`, `post_movement`, `record_sale`, `record_sale_return`, `import_opening_balance`, `upsert_item`, `v_item_status`, `get_item_status` (spec §6.11) |
+| `migrations/0102_inv_attachments.sql` | v0.14.0: vedlegg — `inv.attachment` (fil som bytea eller lenke) på innkjøpsordre, varemottak og landed cost; `add_attachment(p, bytes)` (type-, størrelses- og signatursjekk, idempotent på sha256), `delete_attachment` (innholdet fjernes, raden står), `_find_document` (uuid eller nummer), settings `attachment_max_bytes`/`attachment_content_types`. `_po_json`/`_receipt_json`/`_landed_cost_json` har `attachments[]` (spec §6.12) |
 | `scripts/install.mjs` | installerer i butikk: `--api`, `--migrations`, `--check`, `--dry-run`, `--force` |
 | `api/lib/inventory/config.example.js` | mal for butikkens `config.js` (NextAuth `getToken` / `getServerSession`) |
 | `api/lib/inventory/` | HTTP-laget: `db` (egen pool), `rpc` (inv.* → jsonb, feilmapping), `handler` (route-wrapper: auth, 405, Idempotency-Key, feil), `queries` (lister/keyset), `auth`, `errors` (kode→status + norsk brukertekst), `export` (**standarden for nedlasting**: csv/xlsx/pdf, standardkolonner) + `xlsx`/`pdf`/`csv` (skrivere), `client` (fetch-helper + `exportUrl` for UI), `config` (**butikk-spesifikk, overskrives ikke**) |
+| `api/lib/inventory/attachments.js` | v0.14.0: opplasting/nedlasting av vedlegg — `readUpload` (rå body, multipart, JSON/base64, lenke), `attachmentsRoute(refType)`, `attachmentRoute()`, `attachmentContentRoute()`. Rutefilene må selv eksportere `config = { api: { bodyParser: false } }` |
 | `api/lib/inventory/fx.js` | Norges Bank-kurs som referanse (`GET /fx/norges-bank`) — vises i UI, brukes aldri automatisk |
 | `api/lib/inventory/order-reconcile.js` | v0.9.0: `reconcileOrders()` — worker for ordre-avstemmingen (rutene `order-reconcile/**`, butikkens daglige cron) |
 | `api/lib/inventory/agent-guide.js` | v0.10.0: guide for AI-agenter — `GET /api/inventory/guide` (JSON, `?format=md`). Hold den i takt med rutene |
@@ -105,6 +107,10 @@ cd api && npm ci && npm test && npm run build
   Nytt nedlastbart endepunkt → legg det i casene i `api/tests/export.test.js`.
 - Etter vellykket skriv kaller `route()` `kickPush()` (fire-and-forget). Cron `sync/push-stock` hvert minutt er
   garantien. `INVENTORY_KICK_PUSH=off` slår av kick (tester).
+- **`:id` for innkjøpsordre, varemottak og landed cost er uuid eller nummer** (v0.14.0): bruk `await requireDocId('<ref_type>', query.id)`
+  fra `queries.js`, ikke `requireUuid`.
+- **Binær body** (vedlegg): rutefila eksporterer `config = { api: { bodyParser: false } }` og bruker `attachmentsRoute()`; `route()`
+  fungerer som før (auth, Idempotency-Key, feil). Ingen multipart-avhengighet — parseren ligger i `attachments.js`.
 - Webhook-rutene bruker ikke `route()` (rå body for HMAC, `bodyParser: false`) og må allowlistes i
   butikkens `middleware.js`. Fail-closed uten `WC_WEBHOOK_SECRET`.
 - Env: `INVENTORY_DATABASE_URL`, `INVENTORY_API_KEY` (kommaseparert liste tillatt), `WC_WEBHOOK_SECRET`,
@@ -120,7 +126,7 @@ cd api && npm ci && npm test && npm run build
 - Feil: `inv._raise('<CODE>', 'tekst', '{detaljer}')` → `P0001`, message `CODE: tekst`,
   detail = json. Kodene og HTTP-mapping står i spec §6.0. Nye koder:
   `ALREADY_REVERSED` (409), `LANDED_COST_POSTED` (409, v0.12.0), `LOT_REQUIRED` (422), `LOT_NOT_FOUND` (404),
-  `LOT_CONFLICT` (409) (v0.13.0).
+  `LOT_CONFLICT` (409) (v0.13.0), `ATTACHMENT_TOO_LARGE` (413), `UNSUPPORTED_MEDIA_TYPE` (415) (v0.14.0).
 - Alle skrivinger låser `inv.stock_balance` (item × location) `FOR UPDATE` før de leser
   beholdning — det er det som gjør `new_qty` trygt under samtidighet (T18).
 - `inv.movement` er append-only (trigger). Kun kostfelter, `reversed_by`, `metadata`

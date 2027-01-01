@@ -1,4 +1,4 @@
-// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Error codes → HTTP status (spec §6.0) and Norwegian/English user-facing text for the UI.
 // Isomorphic: no server imports, safe in React.
@@ -21,6 +21,8 @@ export const STATUS_BY_CODE = {
   LOT_CONFLICT: 409,
   RECONCILE_RUNNING: 409,
   IMMUTABLE: 409,
+  ATTACHMENT_TOO_LARGE: 413,
+  UNSUPPORTED_MEDIA_TYPE: 415,
   INSUFFICIENT_STOCK: 422,
   COST_REQUIRED: 422,
   LOT_REQUIRED: 422,
@@ -85,6 +87,8 @@ const TEXT = {
     LOT_CONFLICT: (d) => d.given
       ? `Batch ${d.lot || ''} er registrert med utløpsdato ${d.expires_on || '(ingen)'}, ikke ${d.given} — rett batchen eller bruk et annet batchnummer`
       : `Batch ${d.lot || ''} finnes allerede${d.sku ? ` for ${d.sku}` : ''}`,
+    ATTACHMENT_TOO_LARGE: (d) => `Filen er for stor${d.max_bytes ? ` (maks ${Math.floor(Number(d.max_bytes) / 1048576 * 10) / 10} MB)` : ''} — legg den ved som lenke i stedet`,
+    UNSUPPORTED_MEDIA_TYPE: (d) => `Filtypen ${d.content_type || ''} kan ikke legges ved — bruk PDF, bilde, XML, CSV eller Excel`.replace('  ', ' '),
     UNAUTHORIZED: () => 'Du er ikke logget inn',
     fallback: 'Noe gikk galt',
   },
@@ -110,6 +114,8 @@ const TEXT = {
     LOT_CONFLICT: (d) => d.given
       ? `Lot ${d.lot || ''} is registered with expiry ${d.expires_on || '(none)'}, not ${d.given} — correct the lot or use another lot number`
       : `Lot ${d.lot || ''} already exists${d.sku ? ` for ${d.sku}` : ''}`,
+    ATTACHMENT_TOO_LARGE: (d) => `The file is too large${d.max_bytes ? ` (max ${Math.floor(Number(d.max_bytes) / 1048576 * 10) / 10} MB)` : ''} — attach it as a link instead`,
+    UNSUPPORTED_MEDIA_TYPE: (d) => `Files of type ${d.content_type || ''} cannot be attached — use PDF, image, XML, CSV or Excel`.replace('  ', ' '),
     UNAUTHORIZED: () => 'You are not signed in',
     fallback: 'Something went wrong',
   },

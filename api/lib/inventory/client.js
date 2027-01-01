@@ -1,4 +1,4 @@
-// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Client helper for the UI (fetch only — safe in React, no server imports).
 //   const { data, next_cursor } = await inv('/movements?sku=KNIV-1&type=sale');
@@ -54,4 +54,26 @@ export const EXPORT_FORMATS = [
 /** Download link for a list/report path with the same filters as the screen (cursor/limit dropped). */
 export function exportUrl(path, params = {}, format = 'xlsx') {
   return `${BASE}${path}${qs({ ...params, cursor: null, limit: null, format })}`;
+}
+
+// Attachments (spec §6.12). `doc` is 'purchase-orders' | 'receipts' | 'landed-costs'; `file` is a File/Blob.
+export async function uploadAttachment(doc, id, file, { kind, note, filename } = {}) {
+  const res = await fetch(`${BASE}/${doc}/${encodeURIComponent(id)}/attachments${qs({ filename: filename || file.name, kind, note })}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = json?.error || {};
+    throw Object.assign(new Error(e.message || res.statusText), { code: e.code || 'HTTP_' + res.status, details: e.details || {}, status: res.status, body: json });
+  }
+  return json;
+}
+
+/** Link to the file of an attachment row (its own url for links). download=true forces a download. */
+export function attachmentUrl(attachment, { download = false } = {}) {
+  if (attachment.url) return attachment.url;
+  return `${BASE}/attachments/${attachment.id}/content${download ? '?download=1' : ''}`;
 }
