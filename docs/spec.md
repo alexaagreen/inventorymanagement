@@ -12,7 +12,7 @@ Status: **v0.13.0 implementert**. Nye deler er merket med versjonen de kom i (si
 
 | Spørsmål | Beslutning |
 |---|---|
-| Pakking | Schema `inv` + Postgres-funksjoner som SQL-migrasjoner i **samme Supabase som butikkens nettbutikk** (besluttet 2026-10-07; migrasjonene ligger i nettbutikk-repoet, API/UI i internal-web). HTTP-ruter som kopierbar pakke (Pages Router, samme mønster som `internal-web` og `bark-internal-web`). Ingen multi-tenant; `tenant_id` finnes ikke. |
+| Pakking | Schema `inv` + Postgres-funksjoner som SQL-migrasjoner i **samme Supabase som butikkens nettbutikk** (besluttet 2026-10-07; migrasjonene ligger i nettbutikk-repoet, API/UI i internal-web) — eller i butikkens interne Supabase (Skarpekniver fra 2027-01-01; da varesynk med `source=woo` og `mirror_stock_update=false`, se CLAUDE.md). HTTP-ruter som kopierbar pakke (Pages Router, samme mønster som `internal-web` og `bark-internal-web`). Ingen multi-tenant; `tenant_id` finnes ikke. |
 | Kildekode | **Eget repo `inventory-ledger` er master.** All endring går via PR dit først; butikk-repoene puller versjonerte kopier inn (install-script + lock-fil) og redigerer aldri de kopierte filene lokalt. Se §11.2. |
 | Lokasjoner | Flere lokasjoner støttes fra dag én (lager, butikk, …), men installasjonen seeder én default-lokasjon (`MAIN`) og alle API-kall kan utelate `location` — da brukes default. En butikk med én lokasjon skal aldri trenge å forholde seg til begrepet. |
 | Lagermaster | **Ledgeren er master for beholdning.** Etter hver bevegelse pushes tilgjengelig antall til Woo `stock_quantity` (som Cin7 gjør i dag). |

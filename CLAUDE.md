@@ -21,8 +21,16 @@ den før du endrer noe. Denne fila er inngangen og reglene.
 
 ## Hvor ting bor i en butikk (besluttet 2026-10-07)
 
-- **`inv`-schemaet bor ALLTID i samme Supabase som nettbutikken** (storefront-speilet). Migrasjonene
-  installeres i nettbutikk-repoets `supabase/migrations/` og kjøres med nettbutikkens migrasjonsflyt.
+- **Hvor `inv`-schemaet bor velges per butikk** (endret 2027-01-01; før: alltid nettbutikkens Supabase).
+  - **I nettbutikkens Supabase** (Bark): migrasjonene installeres i nettbutikk-repoets `supabase/migrations`.
+    Da virker katalog-adapteren (`upsert_items_from_catalog()` leser `public.products`) og `mirror_stock_update`
+    (lagertallet skrives rett inn i nettbutikkens speil etter push).
+  - **I butikkens interne Supabase** (Skarpekniver, `skarpekniver_internal`): migrasjonene installeres i
+    internal-webs `supabase/migrations`. Da finnes ikke nettbutikk-speilet i samme database: varesynk kjøres med
+    `POST /items/sync?source=woo` (leser Woo direkte), og setting `mirror_stock_update` skal være `false` —
+    nettbutikken får lagertallet fra Woo som før (webhook/synk).
+  Uansett peker `INVENTORY_DATABASE_URL` i internal-web på databasen der `inv` bor, og migrasjonene ligger i
+  repoet som eier den databasen.
 - **API + UI bor i butikkens internal-web**, som kobler til nettbutikkens database med `INVENTORY_DATABASE_URL`.
 - Installasjon: `node scripts/install.mjs --api <internal-web> --migrations <nettbutikk>/supabase/migrations`.
   `--check` i butikkens CI feiler hvis kopierte filer er endret lokalt. Leverte migrasjoner er
