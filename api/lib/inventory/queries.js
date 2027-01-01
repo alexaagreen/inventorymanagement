@@ -302,22 +302,28 @@ export async function getDoc(kind, id) {
   return rows[0]?.d || null;
 }
 
-const DOC_NOT_FOUND = {
-  purchase_order: ['PO_NOT_FOUND', 'purchase order not found'],
-  goods_receipt: ['NOT_FOUND', 'goods receipt not found'],
-  landed_cost: ['NOT_FOUND', 'landed cost not found'],
+const DOCS = {
+  purchase_order: { table: 'inv.purchase_order', code: 'PO_NOT_FOUND', message: 'purchase order not found' },
+  goods_receipt: { table: 'inv.goods_receipt', code: 'NOT_FOUND', message: 'goods receipt not found' },
+  landed_cost: { table: 'inv.landed_cost', code: 'NOT_FOUND', message: 'landed cost not found' },
 };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * v0.14.0 — a purchase order, goods receipt or landed cost addressed by uuid OR number
  * ("PO-01401", "GR-000123") → its uuid. Throws PO_NOT_FOUND / NOT_FOUND.
+ * Plain table lookups on purpose: the existing routes must keep working on a database
+ * where migration 0102 has not been applied yet.
  */
 export async function requireDocId(refType, ref) {
   const r = String((Array.isArray(ref) ? ref[0] : ref) ?? '').trim();
-  const [code, message] = DOC_NOT_FOUND[refType];
+  const doc = DOCS[refType];
   if (!r) throw new InventoryError('VALIDATION', 'id is required', { field: 'id' });
-  const [row] = await sql('select inv._find_document($1, $2) as id', [refType, r]);
-  if (!row?.id) throw new InventoryError(code, message, { id: r });
+  // The uuid cast is only ever applied to a value that already has uuid shape.
+  const [row] = UUID_RE.test(r)
+    ? await sql(`select id from ${doc.table} where id = $1::uuid`, [r])
+    : await sql(`select id from ${doc.table} where number in ($1, upper($1)) limit 1`, [r]);
+  if (!row?.id) throw new InventoryError(doc.code, doc.message, { id: r });
   return row.id;
 }
 
