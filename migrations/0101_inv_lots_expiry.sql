@@ -1268,11 +1268,12 @@ begin
   end if;
 
   insert into inv.stock_push_queue (item_id, requested_at)
-  select distinct cl.item_id, clock_timestamp()
-    from inv.cost_layer cl join inv.lot lt on lt.id = cl.lot_id
-   where cl.qty_remaining > 0
-     and lt.expires_on < v_today
-     and (v_last is null or lt.expires_on >= v_last - 1)   -- one day of overlap; a push is idempotent
+  select x.item_id, clock_timestamp()
+    from (select distinct cl.item_id      -- distinct BEFORE the volatile timestamp: one row per item
+            from inv.cost_layer cl join inv.lot lt on lt.id = cl.lot_id
+           where cl.qty_remaining > 0
+             and lt.expires_on < v_today
+             and (v_last is null or lt.expires_on >= v_last - 1)) x   -- one day of overlap; a push is idempotent
   on conflict (item_id) do update set requested_at = clock_timestamp();
   get diagnostics n = row_count;
 
