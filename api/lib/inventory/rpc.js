@@ -1,4 +1,4 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Call an inv.* function and get jsonb back. Errors from inv._raise() become InventoryError.
 //   await rpc('create_adjustment', body)
@@ -20,6 +20,8 @@ const ARG_TYPES = {
   reverse_landed_cost: ['uuid', 'text', 'text'],
   add_attachment: ['jsonb', 'bytea'],
   delete_attachment: ['uuid', 'text'],
+  claim_zero_correction_alerts: ['int'],
+  release_zero_correction_alerts: ['uuid[]'],
   get_lot: ['bigint'],
   update_lot: ['bigint', 'jsonb'],
   get_item_status: ['text'],

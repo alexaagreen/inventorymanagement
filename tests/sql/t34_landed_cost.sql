@@ -1,4 +1,5 @@
 -- T34: landed cost allocation — freight/duty invoiced after receipt follows the units (spec §6.10)
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 insert into inv.location (code, name) values ('BUTIKK', 'Butikk');
 
 -- A) By value over a receipt with two lines. A: 10 @ 100, B: 5 @ 400 → goods value 3000.

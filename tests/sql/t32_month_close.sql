@@ -1,4 +1,5 @@
 -- T32: month close (v0.11.0) — stock as of a date, month snapshots, backfill, backdating, recalculation
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 insert into inv.location (code, name) values ('BUTIKK', 'Butikk');
 select t.item('MC-A'); select t.item('MC-B'); select t.item('MC-C');
 

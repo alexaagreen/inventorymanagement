@@ -1,11 +1,11 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Machine-readable guide for AI agents and scripts: GET /api/inventory/guide (JSON) or
 // GET /api/inventory/guide?format=md (Markdown). Also served at GET /api/inventory. Keep it short, concrete and in sync with the routes.
 
 export const GUIDE = {
   name: 'inventory-ledger API',
-  version: '0.14.0',
+  version: '0.15.0',
   guide: 'GET /api/inventory/guide (JSON) or /api/inventory/guide?format=md',
   about: 'FIFO stock ledger. The ledger is master for stock; WooCommerce is master for products. All amounts are NOK unless a currency is given. Quantities are in the units we stock and sell.',
   auth: {
@@ -17,6 +17,7 @@ export const GUIDE = {
     'Lists return { data, next_cursor }. Pass cursor=<next_cursor> for the next page; limit ≤ 500.',
     'format=csv | xlsx | pdf on list/report endpoints downloads the whole selection: csv = field keys + raw values (semicolon, decimal comma) for machines; xlsx/pdf = labelled report with filters and totals for people (lang=nb|en).',
     'Dates: ISO 8601. Periods are [from, to); movement summaries default to the last 90 days.',
+    'Stock never stays below 0 (v0.15.0): a sale or other issue that takes on_hand under 0 is followed at once by a counter movement (adjustment_in, ref_type zero_correction, reference "Correction to 0 …") and an open row in /zero-corrections that a human must confirm or count. Receipts then add in full. A WooCommerce order that is cancelled or reduced afterwards takes the corrected units out again.',
     'A supplier can be addressed by uuid, code or name (case-insensitive, URL-encoded) wherever :supplier appears.',
     'Errors: { error: { code, message, details } } with HTTP 400/404/409/422.',
     'A purchase order, goods receipt or landed cost can be addressed by uuid or by number (PO-01401, GR-000123) wherever :id appears.',
@@ -40,6 +41,7 @@ export const GUIDE = {
     { method: 'GET', path: '/api/inventory/purchase-orders/on-order', params: 'sku | skus=A,B', returns: 'open quantity per SKU and PO: sku, po_number, qty_open, expected_at' },
     { method: 'GET', path: '/api/inventory/receipts', params: 'po_id, from, to, limit, cursor', returns: 'goods receipts' },
     { method: 'GET', path: '/api/inventory/receipts/:id', returns: 'one goods receipt with lines (qty, unit_cost, unit_cost_base), movements[] and attachments[]' },
+    { method: 'GET', path: '/api/inventory/zero-corrections', params: 'status=open|confirmed|counted|cancelled|all (default open), sku, location, limit, cursor', returns: 'stock that went below 0 and was corrected to 0: sku, location, qty (missing), on_hand_before, on_hand_now, trigger { type, qty, reference, occurred_at }, status, counted_qty, adjustment_number, resolved_by/at' },
     { method: 'GET', path: '/api/inventory/purchase-orders/:id/attachments', returns: 'files on the PO: id, kind, filename, content_type, size_bytes, sha256, content_path | url, note, created_by, created_at. Same for /receipts/:id/attachments and /landed-costs/:id/attachments' },
     { method: 'GET', path: '/api/inventory/attachments/:id/content', params: 'download=1', returns: 'the file itself (binary, with its Content-Type); a link attachment answers 302 to its url. GET /attachments/:id returns the metadata' },
     { method: 'GET', path: '/api/inventory/valuation', returns: 'stock value' },
@@ -81,6 +83,7 @@ export const GUIDE = {
       returns: '201 the attachment (id, sha256, content_path). The same file on the same document again: 200 with duplicate=true. 413 ATTACHMENT_TOO_LARGE, 415 UNSUPPORTED_MEDIA_TYPE' },
     { method: 'POST', path: '/api/inventory/receipts/:id/attachments', body: 'as for purchase orders', returns: 'a file on a goods receipt (packing slip, photo of the delivery)' },
     { method: 'POST', path: '/api/inventory/landed-costs/:id/attachments', body: 'as for purchase orders', returns: 'a file on a landed cost (the freight or customs invoice)' },
+    { method: 'POST', path: '/api/inventory/zero-corrections/:id/resolve', body: "{ action: 'confirm', note? } | { action: 'count', counted_qty, note? }", returns: 'confirm = the shelf is empty, the correction stands; count = what is on the shelf now, stock is set to it with an adjustment. Closes every open correction for the same item and location' },
     { method: 'DELETE', path: '/api/inventory/attachments/:id', returns: 'removes the file; the row stays as the trail (deleted_at, deleted_by)' },
     { method: 'POST', path: '/api/inventory/items/:sku/suppliers', body: '{ supplier, supplier_sku?, pack_qty?, pack_name?, pack_gtin?, preferred? }', returns: 'link an item to a supplier' },
   ],

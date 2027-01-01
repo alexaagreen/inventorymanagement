@@ -1,4 +1,4 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Read queries for the list endpoints. No business logic — only filters,
 // sorting and keyset pagination over the views in schema `inv`.
@@ -275,6 +275,24 @@ export async function listAdjustments({ from, to, location, reason, by, q, limit
        from inv.adjustment a join inv.location l on l.id = a.location_id
        ${w.sql} order by a.created_at desc, a.id desc limit ${limit + 1}`, w.params);
   return docPage(rows, limit);
+}
+
+/** Corrections to 0 (spec §3.5b). status: open (default) | confirmed | counted | cancelled | all. */
+export async function listZeroCorrections({ status = 'open', skus, location, limit, cursor }) {
+  const w = new Where();
+  if (status && status !== 'all') w.add('z.status = ?', status);
+  if (skus) w.add('i.sku = any(?::text[])', skus);
+  if (location) w.add('l.code = ?', String(location).toUpperCase());
+  const c = decodeCursor(cursor);
+  if (c) w.add('(z.created_at, z.id) < (?::timestamptz, ?::uuid)', c.t, c.id);
+  const rows = await sql(
+    `select z.id, z.created_at, inv._zero_correction_json(z.id) as j
+       from inv.zero_correction z
+       join inv.item i on i.id = z.item_id
+       join inv.location l on l.id = z.location_id
+       ${w.sql} order by z.created_at desc, z.id desc limit ${limit + 1}`, w.params);
+  const page = docPage(rows, limit);
+  return { ...page, data: page.data.map((r) => r.j) };
 }
 
 export async function listTransfers({ from, to, location, limit, cursor }) {

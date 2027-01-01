@@ -1,7 +1,8 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Woo → ledger: webhook verification (HMAC), orders/refunds into inv.apply_woo_order /
 // inv.apply_woo_refund, and backfill of orders from Woo REST.
+import { notifyZeroCorrections } from './alerts';
 import crypto from 'node:crypto';
 import { rpc, sql } from './rpc';
 import { wooGet, wooRequest } from './woo';
@@ -81,7 +82,7 @@ export async function handleOrderWebhook(rawBody, headers) {
     const moved = r.movements.length + r.refunds.reduce((s, x) => s + (x.movements?.length || 0), 0);
     await rpc('log_woo_webhook', [topic, String(order.id), moved ? 'applied' : 'ignored',
       r.unmatched_skus?.length ? `unmatched: ${r.unmatched_skus.map((u) => u.sku || u.product_id).join(', ')}` : null]);
-    if (moved) kickPush();
+    if (moved) { await notifyZeroCorrections().catch(() => {}); kickPush(); }
     return { status: 200, body: { action: r.action, movements: moved, unmatched_skus: r.unmatched_skus, refunds: r.refunds.length } };
   } catch (err) {
     await rpc('log_woo_webhook', [topic, String(order.id), 'error', err.message]).catch(() => {});

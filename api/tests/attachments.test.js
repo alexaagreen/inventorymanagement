@@ -207,7 +207,7 @@ describe('attachments on purchasing documents (v0.14.0)', () => {
 
   it('the agent guide covers the whole purchase flow and the attachments', async () => {
     const g = (await call(guide)).body;
-    expect(g.version).toBe('0.14.0');
+    expect(g.version).toBe('0.15.0');
     const paths = g.write.map((e) => `${e.method} ${e.path}`);
     for (const p of ['POST /api/inventory/purchase-orders', 'PATCH /api/inventory/purchase-orders/:id', 'POST /api/inventory/purchase-orders/:id/status',
       'POST /api/inventory/purchase-orders/:id/receive', 'POST /api/inventory/receipts/:id/reverse', 'POST /api/inventory/purchase-orders/:id/attachments',

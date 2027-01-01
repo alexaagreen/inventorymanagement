@@ -1,4 +1,5 @@
 -- T33: margin per sale — cost per order line and tracing back to the purchase (spec §6.9)
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 insert into inv.location (code, name) values ('BUTIKK', 'Butikk');
 
 -- 1) Sale of 3 over two layers (2 @ 100, 1 @ 120) → two source rows with the right receipt/PO; cogs 320
