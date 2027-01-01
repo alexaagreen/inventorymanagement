@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.5.0 implementert** (fase 1–4 + installasjon). Endringer etter v0.4.0 er merket «v0.5». Dato: 2026-10-07. Eier: Alexander.
+Status: **v0.13.0 implementert**. Nye deler er merket med versjonen de kom i (siste: batch og utløpsdato, §6.11). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -86,6 +86,7 @@ Seed: `('MAIN','Hovedlager', is_default=true)`.
 | reorder_point | numeric | valgfritt (tilsvarer Cin7 `MinimumBeforeReorder`) |
 | reorder_qty | numeric | |
 | attributes | jsonb default '{}' | fri (brand, kategori, …) for UI-filtre |
+| lot_tracked | bool default false | v0.13.0: `true` = alt som kommer inn må oppgi batch/utløpsdato (§6.11). Eies av ledgeren |
 | synced_at | timestamptz | |
 
 Unique `(woo_product_id, woo_variation_id) nulls not distinct`. Et variabelt Woo-produkt er **ikke** en item — hver variasjon er en item. Bundles/`bundle_components` i v3 er utenfor v1 (komponentene er egne items; selve bundle-SKU-en registreres med `track_stock=false`).
@@ -149,6 +150,8 @@ Dette gir eksakt COGS per salgslinje og er grunnlaget for COGS-rapport.
 
 ### 2.7 `inv.cogs_correction`
 Når et estimert konsum dekkes av et faktisk lag, logges differansen her (tilsvarer Cin7 «Sale COGS Change»): `movement_id` (salget), `covered_by_movement_id` (mottaket), `qty`, `estimated_unit_cost`, `actual_unit_cost`, `delta_cost`, `created_at`.
+
+Fra v0.12.0 logges også kostendring fra landed cost fordelt etter salget (§6.10): `reason` (`cover` — standard, som over | `landed_cost` | `landed_cost_reversal`) og `landed_cost_id`. `covered_by_movement_id` er da mottaksbevegelsen kosten kom fra, `estimated_unit_cost`/`actual_unit_cost` er kost før/etter.
 
 ### 2.8 `inv.stock_balance` — cache + låserad
 
@@ -249,6 +252,8 @@ Unique `(po_id, item_id)`. Linjer kan endres fritt i `draft`; i `sent` kan `qty_
 
 `inv.v_open_consumption` — udekkede konsum (negativ beholdning) per item/location, for varsling.
 
+`inv.v_sale_line_cost`, `inv.v_sale_cost_source`, `inv.v_sale_movement`, `inv.v_consumption_source` (v0.12.0) — kost per solgt ordrelinje og sporing tilbake til innkjøpet, se §6.9.
+
 ---
 
 ## 3. Kostlogikk
@@ -285,7 +290,7 @@ For hver linje: `delta` oppgis direkte, eller `new_qty` → `delta = new_qty −
 ### 3.4 Varemottak — kost
 `unit_cost_base = round(unit_cost × fx_rate + landed_cost_per_unit, 4)` der `unit_cost` er mottakslinjens pris i PO-valuta (default = PO-linjens pris, kan overstyres), `fx_rate` = mottakets kurs (default PO-ens), `landed_cost_per_unit` default 0. Laget får `received_at = goods_receipt.received_at` (mottaksdato, ikke tidspunktet noen trykket på knappen — kan settes tilbake i tid).
 
-Landed cost som fordeles **etter** mottak (fraktfaktura kommer uker senere) er ikke i v1. Noteres som v1.1: «landed cost allocation» som oppdaterer `unit_cost` på gjenværende lag + `cogs_correction` for det som allerede er solgt.
+Landed cost som fordeles **etter** mottak (fraktfaktura kommer uker senere) bokføres som eget dokument fra v0.12.0 — se §6.10: `unit_cost` oppdateres på gjenværende lag, og det som allerede er solgt får `cogs_correction`.
 
 ### 3.5 Negativ beholdning og estimert kost
 Når et salg tar beholdningen under 0 (eller den allerede er under 0):
@@ -429,10 +434,10 @@ Tynt lag: valider input (zod), kall RPC via `pg`, returnér JSON. Ingen forretni
 |---|---|
 | `VALIDATION` | 400 |
 | `UNAUTHORIZED` | 401 |
-| `ITEM_NOT_FOUND`, `LOCATION_NOT_FOUND`, `PO_NOT_FOUND`, `NOT_FOUND` | 404 |
+| `ITEM_NOT_FOUND`, `LOCATION_NOT_FOUND`, `PO_NOT_FOUND`, `NOT_FOUND`, `LOT_NOT_FOUND` (v0.13.0) | 404 |
 | `DUPLICATE_REF` (kun når `on_conflict=error`) | 409 |
-| `LAYER_CONSUMED`, `PO_LOCKED` | 409 |
-| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID` | 422 |
+| `LAYER_CONSUMED`, `PO_LOCKED`, `ALREADY_REVERSED`, `LANDED_COST_POSTED` (v0.12.0), `LOT_CONFLICT` (v0.13.0) | 409 |
+| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID`, `LOT_REQUIRED` (v0.13.0) | 422 |
 | annet | 500 |
 
 - **Idempotens:** skrivende kall støtter `Idempotency-Key`-header; nøkkelen lagres i `inv.idempotency_key (key pk, response jsonb, created_at)` i 24 t og samme svar returneres ved retry. Webhooks/salg er i tillegg idempotente på `(ref_type, ref_id, ref_line)`.
@@ -474,7 +479,7 @@ Nedlastbare i v0.11.0: `/stock`, `/valuation`, `/movements`, `/items/:sku/moveme
 GET  /items?q=&active=&track_stock=&limit=&cursor=
 GET  /items/:sku                              → item + status (= én rad fra v_item_status) + locations[]
 POST /items/sync                              → upsert_items_from_catalog()   (manuell/cron)
-PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes? }   (Woo-felt kan ikke endres her)
+PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, lot_tracked? }   (Woo-felt kan ikke endres her)
 
 GET  /stock?sku=&skus=A,B,C&location=&negative=1&below_reorder=1&q=&limit=&cursor=&format=csv|xlsx|pdf
      → rader fra v_item_status (eller v_stock_by_location når location= er satt)
@@ -654,6 +659,276 @@ POST /sync/month-close                    → cron: close_due_months (source=sch
 UI (per butikk): `/inventory/month-close` (liste over måneder, «Close missing months», lager per dato) og
 `/inventory/month-close/:period` (per SKU, ← → gjennom månedene, sammenligning med forrige måned, CSV, rekalkulering).
 
+### 6.9 Margin per salg — sporing salg ↔ innkjøp (v0.12.0, migrasjon 0100)
+
+**Mål.** For hver solgte ordrelinje skal vi kunne svare på: hva kostet akkurat disse enhetene, hvilket innkjøp
+(mottak, PO, leverandør, kurs) kom de fra, og hva ble marginen — og følge det over tid per SKU, leverandør og kampanje.
+
+**Ansvarsdeling.** Ledgeren eier *kost og sporing*. Butikken eier *inntekt* (ordrelinjens salgspris, rabatt, MVA) — den
+finnes ikke i `inv` og skal ikke inn dit. Margin = butikkens inntektslinje joinet mot ledgerens kostlinje. Slik holder
+modulen seg lik i alle butikker selv om inntektstabellene er forskjellige.
+
+**Kjeden**
+
+```
+Woo-ordrelinje ─► movement (sale)            ref_type='woo_order', ref_id=order.id, ref_line=line.id[:n]   (§7.2)
+               ─► layer_consumption          én rad per konsumert FIFO-lag: qty, unit_cost, estimated      (§2.6)
+               ─► cost_layer                 laget; ved overføring peker source_layer_id på opphavslaget   (§3.6)
+               ─► movement (purchase_receipt) laget sin opprettende bevegelse
+               ─► goods_receipt_line         unit_cost (PO-valuta), landed_cost_per_unit, unit_cost_base   (§3.4)
+               ─► goods_receipt ─► purchase_order ─► supplier                              fx_rate, PO-nummer
+```
+
+Regler:
+- **Ordrelinje-id** = `split_part(ref_line, ':', 1)`. Suffiks `:n` er økt antall / gjenåpnet ordre, `:rN` er redusert linje
+  eller kansellert ordre (`sale_return`). Alle hører til samme Woo-linje.
+- **Refusjoner** har `ref_type='woo_refund'`, `ref_id=refund.id`; opprinnelig ordre og linje ligger i
+  `metadata.woo_order_id` / `metadata.woo_line_id`.
+- **Salg utenom Woo** (`POST /sales`) har `ref_type='manual_sale'` (eller det kalleren satte) og `ref_line` som linje-id.
+  `record_sale_return` lagrer fra v0.12.0 hvilket salg som returneres (`metadata.original_ref_type/_id/_line`; uten
+  `original_ref_line` brukes varens linje på salget), så returen havner på riktig ordrelinje. Eldre manuelle returer uten
+  dette vises som egne rader med `source='manual_return'`.
+- `movement.total_cost` på salget er **alltid gjeldende kost**: estimert kost som dekkes (§3.5) og landed cost fordelt i
+  ettertid (§6.10) skrives tilbake til bevegelsen. `cogs_correction` er loggen over endringen og skal *ikke* legges på en gang til.
+- Reverserte bevegelser (`reversed_by is not null`) og reverseringene selv er ikke med.
+
+**Views**
+
+`inv.v_sale_line_cost` — én rad per (kilde × ordre × ordrelinje × vare):
+
+| kolonne | innhold |
+|---|---|
+| `source` | `woo_order` / `manual_sale` / … (refusjoner ligger under `woo_order`) |
+| `order_id`, `line_id`, `order_ref` | Woo order id, Woo line_item id, salgets `reference` (`#1234`) |
+| `item_id`, `sku`, `item_name`, `location` | `location` = kodene salget gikk fra, kommaseparert (normalt én) |
+| `sold_at` | `occurred_at` på første salg på linjen |
+| `qty_sold`, `qty_returned`, `qty_net` | salg, returer (ordreendring + refusjon), netto |
+| `cogs` | Σ `total_cost` salg − Σ `total_cost` retur, basisvaluta |
+| `unit_cogs` | `cogs / qty_net` (null når `qty_net ≤ 0`) |
+| `cost_estimated` | `true` så lenge noe av linjen er udekket (§3.5) — marginen er foreløpig |
+| `last_cost_change_at` | siste `cogs_correction` på linjen — kosten ble endret etter salget (dekket estimat, landed cost) |
+
+`inv.v_sale_cost_source` — én rad per (salgsbevegelse × konsumert lag), sporet tilbake til opphavet:
+
+| kolonne | innhold |
+|---|---|
+| `movement_id`, `source`, `order_id`, `line_id`, `order_ref`, `sku`, `location`, `sold_at` | salget |
+| `qty`, `unit_cost`, `cost`, `estimated` | konsumert fra dette laget |
+| `origin` | `purchase` / `opening_balance` / `adjustment` / `sale_return` / `estimated` (udekket) / `other` |
+| `layer_id`, `root_layer_id`, `received_at` | `root_layer_id` følger `source_layer_id` gjennom overføringer og reverseringer (`inv._root_layer`) |
+| `receipt_id`, `receipt_number`, `receipt_line_id`, `po_id`, `po_number`, `supplier_id`, `supplier_name` | satt når `origin='purchase'` |
+| `po_currency`, `po_unit_cost`, `fx_rate`, `landed_cost_per_unit` | hvorfor kosten ble som den ble |
+| `days_in_stock` | `sold_at − received_at` i dager (negativ når salget kom før mottaket som dekket det) |
+
+Hjelpeviews: `inv.v_sale_movement` (salg/retur mappet til kilde, ordre og linje) og `inv.v_consumption_source` (samme
+sporing for *alle* utgående bevegelser — også svinn, justering og flytting; det `GET /movements/:id` viser).
+
+Lag fra `sale_return` har ikke noe innkjøp bak seg (de arver bare salgets kost, §3.8) og rapporteres med egen `origin`.
+
+**Endepunkter** (følger nedlastingsstandarden i §6.0.1)
+
+```
+GET /reports/sale-costs?from=&to=&source=&order_id=&order_ids=1,2&sku=&skus=&location=&estimated=1&changed_since=
+                        &limit=&cursor=&format=csv|xlsx|pdf
+    → { from, to, totals:{ lines, qty_net, cogs, estimated_lines }, data:[ rad fra v_sale_line_cost ], next_cursor }
+       -- periode på sold_at; changed_since = linjer der kosten er endret etter dette tidspunktet (re-synk av margin)
+GET /reports/sale-sources?from=&to=&source=&order_id=&sku=&skus=&supplier_id=&po_id=&receipt_id=&origin=&location=
+                          &limit=&cursor=&format=…
+    → { data:[ rad fra v_sale_cost_source ], next_cursor }
+GET /reports/sale-sources?group_by=supplier|po|receipt|origin|sku&…samme filtre
+    → { group_by, total_cost, rows:[{ key, qty, cost, unit_cost, avg_days_in_stock, orders, has_estimates, … }] }
+GET /movements/:id   → + cost_sources[] (origin, receipt_number, po_number, supplier_name, fx_rate, …)
+```
+
+**Butikkens del — margin-view** (bor i butikk-repoet, ikke i modulen). Eksempel for en butikk med
+`fin_rep_woocommerce_order_lines` (Bark):
+
+```sql
+create or replace view public.v_order_line_margin as
+select l.wc_order_id, l.line_item_id, l.sku, l.name, o.date_created,
+       l.total                              as revenue_ex_vat,      -- Woo line total er eks. MVA, etter rabatt
+       c.qty_net, c.cogs, c.cost_estimated, c.last_cost_change_at,
+       l.total - c.cogs                     as margin,
+       case when l.total > 0 then round((l.total - c.cogs) / l.total * 100, 1) end as margin_pct
+  from fin_rep_woocommerce_order_lines l
+  join fin_rep_woocommerce_orders o on o.wc_order_id = l.wc_order_id
+  left join inv.v_sale_line_cost c
+         on c.source = 'woo_order' and c.order_id = l.wc_order_id::text and c.line_id = l.line_item_id::text;
+```
+Viewet forutsetter at inntektstabellene ligger i **samme database** som `inv`. Ligger de et annet sted (Bark: `fin_rep_*` i
+intern-databasen, `inv` i nettbutikkens Supabase), gjøres joinen i applikasjonen: hent kostlinjene for ordrene fra
+`inv.v_sale_line_cost` (eller `GET /reports/sale-costs?order_ids=…`) og slå dem sammen med inntektslinjene på
+`(source, order_id, line_id)`.
+
+Regler butikken må følge:
+- **Inntekt og kost må være netto på samme måte.** `cogs` er netto etter returer; da må også refundert beløp trekkes fra
+  inntekten (butikkens refusjonsdata), ellers blir marginen for høy på returnerte ordre.
+- **Manglende kost er ukjent, ikke 100 % margin.** `c.cogs is null` (vare uten `track_stock`, umatchet SKU, ordre fra før
+  ledgeren startet) vises som «ukjent» og holdes utenfor margin-%.
+- **Kost kan endre seg etter salget.** En butikk som kopierer kost inn i egne tabeller må re-synke linjer med
+  `last_cost_change_at` nyere enn forrige synk (`GET /reports/sale-costs?changed_since=`). Et view som over trenger det ikke.
+- Dette er **dekningsbidrag 1** (varekost). Frakt ut, betalingsgebyr og annonsekost er butikkens egne lag oppå.
+
+**Hva som begrenser kvaliteten på tallene**
+- **Landed cost.** Frakt/toll må inn — enten som `landed_cost_per_unit` ved mottak eller fordelt i ettertid (§6.10).
+  Uten det er marginen på importvarer for høy.
+- **Åpningsbalanse.** Lag med `origin='opening_balance'` har kosten som ble satt ved oppstart; ingen sporing til innkjøp.
+- **Estimert kost.** Salg på negativ beholdning er foreløpige til mottaket kommer (`cost_estimated`).
+- **Bundles.** Følges aldri i ledgeren (0091). Hvis Woo legger inntekten på bundle-linjen og lagertrekket på
+  komponentlinjene, havner inntekt og kost på forskjellige linjer — butikken må summere per ordre eller fordele inntekten.
+- **Valuta.** Kost er låst til mottakets kurs (§3.4). Kurseffekt leses ut av `fx_rate` i `v_sale_cost_source`.
+
+**Åpne punkter**
+- Skal `sale_return`-lag arve opphavslaget, slik at en returnert og videresolgt vare fortsatt sporer til sitt innkjøp
+  (og får med seg landed cost fordelt etter returen)?
+- Trengs en materialisert variant (tabell oppdatert av trigger) for butikker med store volum? Viewene bruker indeksene
+  `idx_consumption_movement`, `idx_layer_movement`, `idx_grl_movement` og `idx_layer_source`.
+
+### 6.10 Landed cost — frakt, toll og gebyr fordelt i ettertid (v0.12.0, migrasjon 0100)
+
+Fraktfakturaen og tolldeklarasjonen kommer ofte uker etter varemottaket. En **landed cost** fordeler et slikt beløp på
+ett eller flere varemottak, og kosten følger enhetene dit de er *nå*:
+
+| hvor er enhetene | hva skjer | beløpet havner i |
+|---|---|---|
+| på lager (også etter overføring til annen lokasjon) | FIFO-laget får høyere `unit_cost`, `stock_balance.value` oppdateres | `to_stock` |
+| solgt | salgets `unit_cost`/`total_cost` oppdateres; én rad i `cogs_correction` per konsumert lag (`reason='landed_cost'`, `landed_cost_id`) | `to_cogs` |
+| justert ut / avskrevet | bevegelsens kost oppdateres | `to_other` |
+
+Dermed er `antall mottatt × delta ≈ to_stock + to_cogs + to_other` per mottakslinje (testet). Enheter som en kunde har
+returnert beholder kosten de ble returnert til (§3.8) og får ikke med seg fordelingen.
+
+**Fordeling** (`method`):
+- `value` (standard) — etter varenes verdi: `qty × pris i PO-valuta × mottakets kurs` (uten tidligere landed cost).
+- `qty` — likt per enhet.
+- `manual` — beløp per mottakslinje oppgis (`lines`); brukes for toll som bare gjelder noen varer.
+
+Beløpet deles i hele øre (største linje tar resten). Delta per enhet har 4 desimaler, så `applied_base` kan avvike fra
+`amount_base` med noen øre; forskjellen står som `rounding_diff`. Beløp er eks. MVA. Annen valuta enn basisvalutaen krever
+`fx_rate` (kursen på fakturaen, ikke mottakets).
+
+**Datamodell**
+- `inv.landed_cost` — dokumentet: `number` (`LC-000001`), `status` (`posted|reversed`), `description`, `vendor`, `invoice_ref`,
+  `currency`, `fx_rate`, `amount`, `amount_base`, `method`, `applied_base`, `to_stock`, `to_cogs`, `to_other`, `occurred_at`
+  (fakturadato), `created_by/at`, `reversed_at/by`, `reverse_note`.
+- `inv.landed_cost_line` — én rad per mottakslinje: `receipt_id`, `receipt_line_id`, `movement_id`, `qty`, `basis`,
+  `amount_base`, `unit_delta`, `unit_cost_before/after`, og hvor enhetene var da den ble bokført: `qty_in_stock`, `qty_sold`,
+  `qty_other`, `to_stock`, `to_cogs`, `to_other`.
+- `inv.cogs_correction` har fått `reason` (`cover` | `landed_cost` | `landed_cost_reversal`) og `landed_cost_id`.
+
+**Hva som oppdateres per mottakslinje** (`inv._apply_landed_delta`, én transaksjon):
+1. Alle saldoer for varen låses (alle lokasjoner, fast rekkefølge) — ingen kan selge eller flytte fra lagene imens.
+2. Lagene finnes: laget mottaket skapte + alle lag avledet av det (`source_layer_id`: overføring, reversert salg).
+3. `cost_layer.unit_cost` og `layer_consumption.unit_cost` på disse økes med delta.
+4. Utgående bevegelser regnes om fra konsumradene sine; inngående (mottaket selv, `transfer_in`, `reversal`) fra lagene sine.
+5. `goods_receipt_line.landed_cost_per_unit` og `unit_cost_base` økes; mottaksbevegelsens `metadata.landed_cost_per_unit` likeså.
+6. `stock_balance.value` regnes om. Antall endres aldri — ingen bevegelser opprettes og ingenting pushes til Woo.
+
+**Reversering.** `reverse_landed_cost` tar den samme deltaen ut igjen langs den samme kjeden (lag som er opprettet ved
+overføring etter bokføringen er med, de har arvet kosten) og logger `cogs_correction` med `reason='landed_cost_reversal'`.
+Et varemottak med bokført landed cost kan ikke reverseres (`409 LANDED_COST_POSTED`) — reverser landed cost først.
+Landed cost kan ikke bokføres på et reversert mottak.
+
+**Månedsslutt.** Lagkosten endres med tilbakevirkende kraft: «lager per dato» (§6.8) bruker gjeldende lagkost, så en
+landed cost bokført i november øker også lagerverdien per 31.10 når den regnes på nytt. En *lukket* måned står urørt til
+den rekalkuleres med vilje. COGS-effekten for allerede solgte varer ligger i `cogs_correction.created_at` (bokføringstidspunktet)
+og vises som «korreksjoner bokført i perioden» i `GET /reports/cogs`.
+
+```
+GET  /landed-costs?status=&receipt_id=&po_id=&from=&to=&q=&limit=&cursor=&format=csv|xlsx|pdf
+POST /landed-costs          { amount, currency?, fx_rate?, method?: value|qty|manual, description?, vendor?, invoice_ref?,
+                              occurred_at?, note?,
+                              receipts?: [id | nummer, …],          -- ett eller flere varemottak
+                              po?: id | nummer,                     -- alle fullførte mottak på innkjøpsordren
+                              lines?: [{ receipt_line_id | receipt + sku, amount }] }   -- method manual; amount = Σ linjer
+     → landed cost med lines[] og receipts[]
+POST /landed-costs/preview  -- samme input, skriver ingenting: fordeling per linje + to_stock / to_cogs / to_other
+GET  /landed-costs/:id
+POST /landed-costs/:id/reverse  { note? }
+```
+UI (per butikk): «Legg til frakt/toll» på varemottaket og på innkjøpsordren → forhåndsvisning (hvor mye går til lagerverdi,
+hvor mye til varekost på allerede solgte varer) → bokfør. Liste under Innkjøp med reverser-knapp.
+
+### 6.11 Batch og utløpsdato (v0.13.0, migrasjon 0101)
+
+For varer med holdbarhet (mat) og varer som må kunne spores per parti. En **batch** (`inv.lot`) er en egenskap ved
+FIFO-laget: hver enhet på lager ligger i nøyaktig ett lag, og laget kan tilhøre én batch (batchnummer + valgfri
+utløpsdato). Resten av ledgeren er uendret — bevegelser, saldo, månedsslutt og landed cost virker som før.
+
+**Datamodell**
+
+| | |
+|---|---|
+| `inv.lot` | `id`, `item_id`, `lot_number`, `expires_on` (date, valgfri), `note`. Unik per vare på `upper(btrim(lot_number))`. |
+| `inv.item.lot_tracked` | `true` = alt som kommer INN må oppgi batch (`422 LOT_REQUIRED`). Eies av ledgeren (som `reorder_point`) — Woo-synken rører den ikke. |
+| `inv.cost_layer.lot_id` | settes ved mottak / åpningsbalanse / justering inn. Avledede lag (overføring, reversering) arver batchen via `source_layer_id`. Sammensatt FK `(lot_id, item_id)` → en batch kan aldri havne på feil vare. |
+| `goods_receipt_line.lot_id`, `adjustment_line.lot_id`, `transfer_line.lot_id` | hvilken batch dokumentlinjen gjaldt (null = ikke batch-spesifikk). |
+
+`expires_on` er **siste dag varen kan selges**: en batch er utgått når dagens dato (i butikkens `timezone`) er *etter* `expires_on`.
+Mange varer har bare «best før» og ikke noe batchnummer: oppgis bare `expires_on`, får batchen datoen som nummer (`2027-03-31`).
+
+**Regler**
+
+1. **Inn:** linjer på varemottak, åpningsbalanse, justering (økning), retur og rå bevegelse tar `{ lot?, expires_on? }`.
+   Batchen opprettes første gang den sees. Samme batchnummer med en *annen* dato → `409 LOT_CONFLICT` (rett batchen med
+   `PATCH /lots/:id`, eller bruk et annet nummer). Én PO-linje kan mottas som flere mottakslinjer — én per batch.
+2. **Ut uten oppgitt batch:** tidligste utløpsdato først (batcher uten dato sist), deretter FIFO (`received_at`, `id`).
+   Varer uten batcher er uendret: ren FIFO. **Et salg tar utgåtte batcher til slutt** — plukkeren sender ikke utgått vare —
+   mens justering/avskriving uten batch tar eldste dato først.
+3. **Ut med oppgitt batch** (`lot` på linjen i justering, avskriving, overføring, salg utenom Woo): bare den batchen
+   konsumeres, og en navngitt batch kan aldri gå i minus (`422 INSUFFICIENT_STOCK` med `lot` i detaljene).
+   Woo-ordre oppgir aldri batch — de følger regel 2.
+4. **Kost følger batchen som faktisk konsumeres.** For batchvarer er kostflyten dermed «først utløpt, først ut», ikke
+   strengt «først inn, først ut».
+5. **Telling per batch:** `new_qty` + `lot` setter antallet *i den batchen* på lokasjonen. `new_qty` uten batch gjelder
+   varen totalt; øker den beholdningen på en batchstyrt vare, kreves batch (`LOT_REQUIRED`).
+6. **Batchen følger enhetene:** overføring og reversering beholder batchen. En retur går tilbake i batchen salget tok fra
+   (når salget tok varen fra nøyaktig én batch), ellers i batchen oppgitt på returlinjen, ellers uten batch — en retur
+   feiler aldri på `LOT_REQUIRED`. Revaluering beholder hver enhet i sin batch.
+7. **Utgått vare er på lager, men ikke disponibel:** `v_item_status.available` = beholdning på salgbare lokasjoner minus
+   utgått, og det er `available` som pushes til Woo. Utgått vare har fortsatt lagerverdi til den avskrives.
+   Setting `lot_expired_sellable=true` slår dette av (utgått teller som disponibel, og salg tar tidligste dato først).
+8. **Utløp er tid som går, ikke en bevegelse.** `inv.expire_lots()` kjører én gang per lokal dag (kalles av
+   `list_stock_push_due`, altså av push-workeren — ingen ny cron) og legger varer med batcher som har passert datoen
+   siden sist i push-køen. Dermed blir varen utsolgt i Woo dagen etter utløpsdato uten at noen gjør noe.
+
+**Settings:** `lot_expired_sellable` (`false`), `lot_expiring_days` (`30` — batchen er «går snart ut» når den har så
+mange dager eller færre igjen), `lot_expiry_checked_on` (intern).
+
+**Views:** `v_lot` (én rad per batch: `qty`, `value`, `qty_received`, `status`, `days_left`, `locations[]`), `v_lot_stock`
+(batch × lokasjon, kun rader med beholdning), `v_lot_movement` (alt inn og ut av en batch med ordre-referanse).
+`v_item_status` har fått `lot_tracked`, `on_hand_expired` og `next_expiry` (tidligste ikke-utgåtte dato).
+Status: `expired` | `expiring` | `ok` | `no_expiry`.
+
+**API**
+```
+GET   /lots?by=lot|location&skus=&q=&status=expired,expiring,ok,no_expiry&within_days=&location=&in_stock=&limit=&cursor=&format=csv|xlsx|pdf
+      → { data: [{ lot_id, sku, name, lot, expires_on, days_left, status, qty, value, qty_received, first_received_at, locations[] }],
+          totals: { qty, value }, next_cursor }      tidligste utløp først; default kun batcher med beholdning
+GET   /lots/:id        → batchen + movements[] { direction: in|out, type, qty, occurred_at, location, ref_type, ref_id, reference }
+                         — sporing: hvor kom den fra, og hvilke ordre fikk den (tilbakekalling)
+PATCH /lots/:id        { lot?, expires_on? (null fjerner datoen), note? }  — retter batchen; varen pushes til Woo på nytt
+PATCH /items/:sku      { lot_tracked: true|false }
+
+POST  /purchase-orders/:id/receive   lines: [{ sku, qty, lot?, expires_on? }]         én linje per batch
+POST  /adjustments                   lines: [{ sku, delta | new_qty, lot?, expires_on?, unit_cost? }]
+POST  /transfers                     lines: [{ sku, qty, lot? }]
+POST  /sales                         lines: [{ sku, qty, lot? }]
+POST  /sales/returns                 lines: [{ sku, qty, lot?, expires_on? }]
+POST  /opening-balance               rows:  [{ sku, location?, qty, unit_cost, lot?, expires_on? }]   én rad per batch,
+                                            idempotent per (sku × lokasjon × batch)
+```
+Bevegelser (`consumptions[]`, `layers[]`) og `GET /stock/:sku` (`layers[]`, `lots[]`) sier hvilken batch hvert lag tilhører.
+
+**Avskrive utgått vare:** `POST /adjustments { reason: "utgått", write_off: true, lines: [{ sku, new_qty: 0, lot: "<batch>" }] }`.
+
+**Ved innføring i en butikk:** sett `lot_tracked=true` på matvarene, og les inn åpningsbalansen med én rad per batch.
+Varer uten batch trenger ingen endring. UI (per butikk): batch + utløpsdato på mottakslinjen, en utløpsliste
+(`GET /lots?within_days=…`) med «avskriv»-knapp, og batcher på varekortet.
+
+**Ikke med:** serienummer, sperring/karantene av batch, automatisk avskriving av utgått vare (gjøres av et menneske),
+og buffer før utløp («ta ut av salg N dager før dato») — sistnevnte er en liten utvidelse av regel 7 hvis det trengs.
+
 ---
 
 ## 7. Woo-integrasjon i detalj
@@ -687,6 +962,19 @@ Woo reduserer også sitt eget `stock_quantity` ved betaling — det er uproblema
 `/sync/push-stock`: `list_stock_push_due(100)` → grupper i Woo batch-kall `POST /wc/v3/products/batch { update: [{id, stock_quantity}] }` for simple, og `POST /wc/v3/products/:parent/variations/batch` per parent for variasjoner (maks 100 per kall) → `mark_stock_pushed` per item. Push hoppes over når `qty_to_push = last_pushed_qty` og `last_pushed_at` er nyere enn `requested_at`. Feil → `attempts++`, `next_attempt_at = now() + 2^attempts min` (maks 1 t), `last_error`. Items med `track_stock=false` eller uten Woo-id markeres `skipped`. Worker-en tåler å kjøre parallelt (`SELECT … FOR UPDATE SKIP LOCKED` på køen).
 
 Bruk `lib/woo.js` (`wooFetch`/`wooPost`) og env `WOOCOMMERCE_STORE_URL` / `_CONSUMER_KEY` / `_CONSUMER_SECRET` som allerede er konvensjon i begge internal-webs (aldri hardkodede nøkler — se CLAUDE.md).
+
+**Arbeidsmåte fra v0.11.0 (migrasjon 0099, etter Bark-hendelsen 26.10.2026)** — en treg Woo (plugin som eksporterer
+produktet ved hver lagring) fikk én batch til å vare lenger enn funksjonsgrensen; samme batch ble skrevet på nytt hvert
+2.–3. minutt, varianter ble aldri nådd og POS-salg i Woo ble overskrevet. Workeren skal derfor:
+- jobbe innenfor et **tidsbudsjett** (`INVENTORY_PUSH_BUDGET_MS`, 40 s) og **gi fra seg** claims den ikke rakk (`release_stock_push`);
+- skrive i **små, adaptive biter** (start `INVENTORY_PUSH_CHUNK` 10, maks 50, mål ~8 s per skriv) og markere hver bit straks den er ferdig;
+- ta enkle produkter og varianter **flettet etter alder** (eldste forespørsel først), så varianter ikke sultes ut;
+- **aldri prøve en skriv på nytt etter timeout** (`INVENTORY_PUSH_WRITE_TIMEOUT_MS`, 20 s) — Woo kan fullføre den; varene får backoff;
+- **lese Woo først** (`GET …?include=…&_fields=id,stock_quantity,manage_stock`) og markere varer Woo allerede har som ferdige
+  uten å lagre (ingen plugin-hooks, ingen overskriving);
+- når Woo er **lavere enn vår siste push og lavere enn ledgeren** (salg i Woo/POS som ikke har nådd ledgeren ennå):
+  vente `push_foreign_change_grace_minutes` (10) før ledgerverdien skrives likevel (`defer_stock_push`, `deferred_items` i `/sync/status`).
+Svar: `{ pushed, unchanged, deferred, failed, released, timeouts, chunks, chunk_size, budget_exhausted, ms }`.
 
 ### 7.5 Reconcile
 Daglig: hent alle Woo-produkter/variasjoner med `manage_stock`, sammenlign `stock_quantity` mot `available`. Avvik rapporteres (Slack `#lager`) og rettes med `?fix=1` ved å legge item i push-køen — **aldri** ved å skrive Woo-verdien inn i ledgeren. Ledgeren er master.
@@ -774,8 +1062,8 @@ inventory-ledger/
 ## 9. Utenfor v1 (bevisst)
 
 - Allokering/reservasjon ved ordre (Available = On Hand − Allocated). Kolonnen `allocated` og typen er forberedt; v2 legger til `allocation`-tabell og trekker ved `completed` i stedet.
-- Batch/serienummer, FEFO, utløpsdato.
-- Landed cost-fordeling etter mottak (fraktfaktura i ettertid) → v1.1.
+- ~~Batch, FEFO, utløpsdato~~ — levert i v0.13.0 (§6.11). Serienummer er fortsatt utenfor.
+- ~~Landed cost-fordeling etter mottak (fraktfaktura i ettertid)~~ — levert i v0.12.0 (§6.10).
 - Stocktake med låsing av lokasjon (v1: telling = adjustment med `reason='telling'`; UI kan bygge tellelister over `/stock`).
 - ~~Historisk verdsetting («lagerverdi per 31.12»)~~ — levert i v0.11.0 som månedsslutt + lager per dato (§6.8).
 - Bundles/BOM, produksjon.
@@ -812,6 +1100,11 @@ Alle med én item `KNIV-1`, lokasjon `MAIN` med mindre annet er sagt. Kost i NOK
 | T20 | `verify_integrity()` etter T1–T19 | Ingen avvik: Σ qty per item/loc = on_hand; Σ qty_remaining = max(on_hand,0); udekket = max(−on_hand,0). |
 | T21 | `GET /movements?type=sale,sale_return&from=&to=&sku=` med 1 200 rader, limit 500 | 3 sider via cursor, stabil rekkefølge `id desc`, ingen duplikater. |
 | T22 | Item med `track_stock=false` | Bevegelser tillatt, aldri push, `skipped` i push-status. |
+| T33 | Margin per salg (§6.9): salg 3 stk over to lag (2 @ 100, 1 @ 120); linje økt 1 → 3 → 2 og refundert 1; salg på negativ beholdning dekket av senere mottak; mottak på MAIN → overføring → salg fra BUTIKK; reversert salg | `v_sale_line_cost.cogs = 320` og to kilderader med riktig mottak/PO/leverandør; én rad per ordrelinje med riktig netto; `cost_estimated` `true → false` og `origin` `estimated → purchase`; PO spores gjennom overføringen (`root_layer_id`); reversert salg gir ingen rad; Σ `cogs` = ledgerens COGS. |
+| T34 | Landed cost (§6.10): mottak A 10 @ 100 + B 5 @ 400, A solgt 3 (Woo), 4 flyttet til BUTIKK og 1 solgt der, 1 avskrevet; frakt 300 etter verdi | A +10/enhet, B +40/enhet; `to_stock` 250, `to_cogs` 40, `to_other` 10; lagerverdi oppdatert på begge lokasjoner; salgene 330 og 110; `cogs_correction` 40; mottaket kan ikke reverseres (`409 LANDED_COST_POSTED`); reversering av landed cost gir alt tilbake og korreksjonene netto 0. I tillegg: `qty` over to delmottak via PO, `manual` i EUR, avrunding 100/3, reversert salg teller som lager, dekket estimat får frakten. |
+| T35 | Batch (§6.11): batchstyrt vare, mottak uten batch; lot L-LATE 10 @ 10 (utløper sist) mottatt før L-EARLY 10 @ 20; salg 12; utgått batch L-OLD; avskriving med navngitt batch; samme batchnummer med annen dato; bare dato | `422 LOT_REQUIRED`; salget tar hele L-EARLY først → COGS 220; salg hopper over utgått batch, justering tar den først; navngitt batch går aldri i minus (`INSUFFICIENT_STOCK`), ukjent batch `LOT_NOT_FOUND`; `LOT_CONFLICT`; batchen får datoen som nummer; salg over beholdning går fortsatt i minus og dekkes av neste mottak i dets batch; vare uten batch er ren FIFO. |
+| T36 | Batchen følger enhetene: åpningsbalanse per batch, overføring + reversering, salg + reversering, retur, telling per batch, revaluering, sporing, retting | Idempotent per (sku × lokasjon × batch); batchen beholdes gjennom overføring, reversering og revaluering; retur lander i batchen salget tok fra; `new_qty` + `lot` setter bare den batchen; `get_lot` viser salget med ordre-ref; `update_lot` retter nummer/dato (`LOT_CONFLICT` ved duplikat). |
+| T37 | Utgått og disponibel: batcher OK / utløper i dag / utgått, også på ikke-salgbar lokasjon; neste dag | `available` = salgbar beholdning − utgått; utløpsdatoen selv er siste gode dag; Woo får `available`; `lot_expired_sellable=true` tar utgått med igjen; `expire_lots()` legger varen i push-køen én gang per dag uten noen bevegelse; rettet dato gir varen tilbake; avskriving av utgått batch endrer ikke `available`. |
 
 ---
 
@@ -930,6 +1223,7 @@ UI-regler: alle skrivende knapper sender `Idempotency-Key` (dobbeltklikk/retry e
 - **skarpekniverv3 / Bark-storefront**: trenger ikke API-et — `available` kan leses direkte fra `inv.v_item_status` i samme Supabase (read-only view, `grant select` til `anon`/`service_role` etter behov), eller fortsette å lese Woo `stock_quantity` som pushes. Anbefalt: fortsett med Woo-feltet (ingen endring i v3), men eksponér viewet for «lagerstatus i sanntid»-features senere.
 - **Agenter/Jarvis/Retool**: `Authorization: Bearer $INVENTORY_API_KEY` mot samme ruter. `GET /stock`, `GET /movements` og `GET /reports/cogs` er laget for det.
 - **Regnskap (senere)**: `GET /reports/cogs` + `GET /valuation` er de to tallene et bilag trenger.
+- **Margin/salgsrapporter (§6.9)**: butikkens inntektslinjer joines mot `inv.v_sale_line_cost`; sporing til innkjøp via `inv.v_sale_cost_source`.
 
 ### 11.8 Definition of done per butikk
 

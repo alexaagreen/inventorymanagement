@@ -19,7 +19,7 @@ FIFO-varelager (inventory ledger) for WooCommerce-butikker, bygget som et Postgr
 | 6 | Bark: installasjon + UI i bark-internal-web | 🚧 |
 | 7 | Skarpekniver | ⏳ |
 
-Siste versjon: **v0.11.0** — månedsslutt-rapport (antall og verdi per SKU ved månedsslutt, lager per dato, spec §6.8) og felles nedlasting som CSV, Excel og PDF for alle lister og rapporter (spec §6.0.1).
+Siste versjon: **v0.13.0** — batch og utløpsdato (spec §6.11): batchnummer og utløpsdato på varemottak, uttak med tidligste utløp først, utgått vare tas automatisk ut av det som selges på nett, utløpsliste, avskriving per batch og sporing av hvilke ordre som fikk en batch. Forrige: v0.12.0 — margin per salg (§6.9) og landed cost (§6.10).
 
 ## Kom i gang
 
