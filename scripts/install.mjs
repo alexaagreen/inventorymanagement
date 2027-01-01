@@ -8,7 +8,8 @@
 // Rules (CLAUDE.md): this repo is master. Copied files are never edited in the shop.
 //   --api <dir>         internal-web: lib/inventory/* + pages/api/inventory/** (+ config.js once)
 //   --migrations <dir>  the storefront's supabase/migrations: <timestamp>_<NNNN>_inv_*.sql
-//                       (inv ALWAYS lives in the same Supabase as the storefront)
+//                       (or the internal-web's own supabase/migrations when inv lives in the shop's internal
+//                       Supabase — see CLAUDE.md «Hvor inv-schemaet bor»)
 //   --force             overwrite copied files that have been changed locally
 //
 // Lock files: <api>/inventory-ledger.lock.json and <migrations>/../inventory-ledger.migrations.lock.json
