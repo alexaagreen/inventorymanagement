@@ -1,13 +1,14 @@
-// inventory-ledger v0.12.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 import { route, requireParam } from '../../../../lib/inventory/handler';
 import { rpc, sql } from '../../../../lib/inventory/rpc';
 import { InventoryError } from '../../../../lib/inventory/errors';
 
 // Fields owned by the ledger. sku/name/Woo id/track_stock are owned by WooCommerce (synced in).
-const EDITABLE = ['reorder_point', 'reorder_qty', 'attributes'];
+const EDITABLE = ['reorder_point', 'reorder_qty', 'attributes', 'lot_tracked'];
 
 // GET   /api/inventory/items/:sku  → item + status + locations + layers
-// PATCH /api/inventory/items/:sku  { reorder_point?, reorder_qty?, attributes? }
+// PATCH /api/inventory/items/:sku  { reorder_point?, reorder_qty?, attributes?, lot_tracked? }
+//   lot_tracked (v0.13.0): true = every unit coming in must name a lot / expiry date (spec §6.11)
 export default route({
   GET: async (req, res, { query }) => rpc('get_item_status', [requireParam(query.sku, 'sku')]),
   PATCH: async (req, res, { query, body }) => {

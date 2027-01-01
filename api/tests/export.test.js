@@ -18,6 +18,7 @@ import supplierMovementsRoute from '../pages/api/inventory/suppliers/[id]/moveme
 import saleCostsRoute from '../pages/api/inventory/reports/sale-costs';
 import saleSourcesRoute from '../pages/api/inventory/reports/sale-sources';
 import landedCostsRoute from '../pages/api/inventory/landed-costs/index';
+import lotsRoute from '../pages/api/inventory/lots/index';
 
 /** Reads the files of a zip (xlsx) — enough to check what we wrote. */
 function unzip(buf) {
@@ -114,6 +115,7 @@ describe('downloads: one standard for csv | xlsx | pdf (v0.11.0)', () => {
       [supplierItemsRoute, { id: 'Export Test AS' }], [supplierMovementsRoute, { id: 'Export Test AS' }],
       [saleCostsRoute, {}], [saleSourcesRoute, {}], [saleSourcesRoute, { group_by: 'supplier' }], [saleSourcesRoute, { group_by: 'receipt' }],
       [saleSourcesRoute, { group_by: 'po' }], [saleSourcesRoute, { group_by: 'origin' }], [saleSourcesRoute, { group_by: 'sku' }], [landedCostsRoute, {}],
+      [lotsRoute, {}], [lotsRoute, { by: 'location' }],
     ];
     expect(await db(`select id from inv.supplier where name = 'Export Test AS'`)).toHaveLength(1);
     for (const [route, q] of cases) {

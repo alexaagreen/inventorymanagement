@@ -1,11 +1,11 @@
-// inventory-ledger v0.12.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Machine-readable guide for AI agents and scripts: GET /api/inventory/guide (JSON) or
 // GET /api/inventory/guide?format=md (Markdown). Also served at GET /api/inventory. Keep it short, concrete and in sync with the routes.
 
 export const GUIDE = {
   name: 'inventory-ledger API',
-  version: '0.12.0',
+  version: '0.13.0',
   guide: 'GET /api/inventory/guide (JSON) or /api/inventory/guide?format=md',
   about: 'FIFO stock ledger. The ledger is master for stock; WooCommerce is master for products. All amounts are NOK unless a currency is given. Quantities are in the units we stock and sell.',
   auth: {
@@ -19,6 +19,7 @@ export const GUIDE = {
     'Dates: ISO 8601. Periods are [from, to); movement summaries default to the last 90 days.',
     'A supplier can be addressed by uuid, code or name (case-insensitive, URL-encoded) wherever :supplier appears.',
     'Errors: { error: { code, message, details } } with HTTP 400/404/409/422.',
+    'Lots: receipt, adjustment, transfer, opening-balance and sale lines accept { lot?, expires_on? }. Out without a lot = earliest expiry first; with a lot = that lot only.',
   ],
   read: [
     { method: 'GET', path: '/api/inventory/suppliers', params: 'q, active, limit, cursor', returns: 'suppliers with item_count, preferred_count, open_po_count, last_receipt_at, order_unit, rules[]' },
@@ -41,6 +42,9 @@ export const GUIDE = {
     { method: 'GET', path: '/api/inventory/reports/sale-sources', params: 'from, to, group_by=supplier|po|receipt|origin|sku, source, order_id, sku, skus, supplier_id, po_id, receipt_id, origin, location, limit, cursor, format=csv|xlsx|pdf',
       returns: 'where the cost of what was sold came from: one row per sale × consumed FIFO layer with origin (purchase | opening_balance | adjustment | sale_return | estimated), receipt_number, po_number, supplier_name, po_currency, po_unit_cost, fx_rate, landed_cost_per_unit, days_in_stock — or summed per group_by (qty, cost, unit_cost, avg_days_in_stock, orders)' },
     { method: 'GET', path: '/api/inventory/landed-costs', params: 'status=posted|reversed, receipt_id, po_id, from, to, q, limit, cursor, format=csv|xlsx|pdf', returns: 'freight/duty/fees allocated to goods receipts: amount, method, to_stock, to_cogs, to_other, receipts, po_numbers' },
+    { method: 'GET', path: '/api/inventory/lots', params: 'skus=A,B, q, status=expired,expiring,ok,no_expiry, within_days, location, by=lot|location, in_stock=false, limit, cursor, format=csv|xlsx|pdf',
+      returns: 'lots (batches) earliest expiry first: lot_id, sku, lot, expires_on, days_left, status, qty, value (+ totals). Expired stock is on hand but not available and is not pushed to Woo' },
+    { method: 'GET', path: '/api/inventory/lots/:id', returns: 'one lot + movements[]: what came in and where every unit went (direction in|out, type, ref_type, ref_id = the order) — use for recalls' },
     { method: 'GET', path: '/api/inventory/landed-costs/:id', returns: 'one landed cost with lines per receipt line: unit_delta, unit_cost_before/after, qty_in_stock, qty_sold, to_stock, to_cogs' },
     { method: 'GET', path: '/api/inventory/month-close', returns: 'end-of-month reports: one row per closed month (total_qty, total_value, sku_count, delta_value vs the month before, backdated_movements) + missing months' },
     { method: 'GET', path: '/api/inventory/month-close/:period', params: 'period=YYYY-MM, by=sku|location, location, q, format=csv|xlsx|pdf',
@@ -51,6 +55,8 @@ export const GUIDE = {
     { method: 'POST', path: '/api/inventory/landed-costs/preview', body: '{ amount, currency?, fx_rate?, method?: "value"|"qty"|"manual", receipts?: [id|number], po?: id|number, lines?: [{ receipt, sku, amount }] }', returns: 'no writes: the split per receipt line and how much goes to stock value (to_stock), COGS of units already sold (to_cogs) and write-offs (to_other)' },
     { method: 'POST', path: '/api/inventory/landed-costs', body: '{ amount, currency?, fx_rate?, method?, description?, vendor?, invoice_ref?, occurred_at?, receipts?: [id|number], po?: id|number, lines?: [{ receipt, sku, amount }] }',
       returns: 'allocates a freight/duty/fee invoice to goods receipts (default: by goods value). Raises the unit cost of what is in stock, corrects COGS of what is sold (cogs_correction reason landed_cost). Amount is ex. VAT. fx_rate is required when currency is not NOK' },
+    { method: 'PATCH', path: '/api/inventory/items/:sku', body: '{ lot_tracked?: boolean, reorder_point?, reorder_qty?, attributes? }', returns: 'lot_tracked=true: every unit coming in must name a lot or an expiry date (LOT_REQUIRED)' },
+    { method: 'PATCH', path: '/api/inventory/lots/:id', body: '{ lot?, expires_on?: "YYYY-MM-DD" | null, note? }', returns: 'corrects a lot number or expiry date; the item is pushed to Woo again' },
     { method: 'POST', path: '/api/inventory/landed-costs/:id/reverse', body: '{ note? }', returns: 'takes the allocation out again' },
     { method: 'POST', path: '/api/inventory/month-close', body: '{ period: "YYYY-MM", recalculate?: true } | { all_missing: true }', returns: 'close a completed month (or every missing one); recalculate replaces a close and keeps the old totals in history' },
     { method: 'POST', path: '/api/inventory/suppliers/:supplier/match-lines', body: '{ lines: [{ supplier_sku?, gtin?, description?, qty, net_amount? }] }', returns: 'invoice preview (no writes): sku per line, units, unit cost, ready-made po_line; unmatched lines need a sku once' },
@@ -74,6 +80,10 @@ export const GUIDE = {
     { ask: 'Which suppliers did last month\'s cost of sales come from?', call: 'GET /api/inventory/reports/sale-sources?group_by=supplier&from=2026-10-01&to=2026-11-01' },
     { ask: 'Which order lines changed cost after they were sold (re-sync margin)?', call: 'GET /api/inventory/reports/sale-costs?changed_since=2026-11-01' },
     { ask: 'Enter a freight or customs invoice for a shipment', call: '1) POST /landed-costs/preview { amount, po: "PO-00012" }  2) check to_stock/to_cogs  3) POST /landed-costs with the same body + description, vendor, invoice_ref' },
+    { ask: 'What expires in the next two weeks?', call: 'GET /api/inventory/lots?within_days=14' },
+    { ask: 'Write off an expired lot', call: 'POST /adjustments { reason: "utgått", write_off: true, lines: [{ sku, new_qty: 0, lot: "<lot>" }] }' },
+    { ask: 'Receive goods with a best-before date', call: 'POST /purchase-orders/:id/receive { lines: [{ sku, qty, lot?: "<batch no>", expires_on: "2027-03-31" }] } — one line per lot; lot defaults to the date' },
+    { ask: 'Which orders got lot B-77? (recall)', call: 'GET /api/inventory/lots?q=B-77  then  GET /api/inventory/lots/<lot_id> and read movements[] where direction=out' },
     { ask: 'Enter a supplier invoice', call: '1) GET /suppliers/<supplier> and follow rules[]  2) POST /suppliers/<supplier>/match-lines  3) POST /purchase-orders with the matched po_line[]s' },
   ],
 };

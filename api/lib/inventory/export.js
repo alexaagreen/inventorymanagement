@@ -1,4 +1,4 @@
-// inventory-ledger v0.12.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // THE standard for downloads (spec §6.0.1). Every list/report endpoint that can be downloaded
 // uses this file — never its own CSV/Excel/PDF code:
@@ -136,6 +136,20 @@ const STD = {
   days_in_stock: { type: 'qty', nb: 'Dager på lager', en: 'Days in stock' },
   avg_days_in_stock: { type: 'qty', nb: 'Snitt dager på lager', en: 'Avg. days in stock' },
   orders: { type: 'int', nb: 'Ordre', en: 'Orders', total: true },
+  // Lots and expiry (v0.13.0, spec §6.11)
+  lot: { type: 'code', nb: 'Batch', en: 'Lot' },
+  expires_on: { type: 'date', nb: 'Utløpsdato', en: 'Expires' },
+  days_left: { type: 'int', nb: 'Dager igjen', en: 'Days left' },
+  lot_status: {
+    type: 'code', nb: 'Status', en: 'Status',
+    values: {
+      expired: { nb: 'Utgått', en: 'Expired' }, expiring: { nb: 'Går snart ut', en: 'Expiring' },
+      ok: { nb: 'OK', en: 'OK' }, no_expiry: { nb: 'Uten dato', en: 'No date' },
+    },
+  },
+  qty_received: { type: 'qty', nb: 'Mottatt', en: 'Received', total: true },
+  on_hand_expired: { type: 'qty', nb: 'Utgått på lager', en: 'Expired on hand', total: true },
+  next_expiry: { type: 'date', nb: 'Neste utløp', en: 'Next expiry' },
   // Landed cost (v0.12.0, spec §6.10)
   number: { type: 'code', nb: 'Nummer', en: 'Number' },
   status: { type: 'code', nb: 'Status', en: 'Status' },
@@ -155,12 +169,14 @@ const STD = {
   receipts: { type: 'text', nb: 'Varemottak', en: 'Receipts' },
 };
 
-/** Column list from standard keys ('sku') and/or overrides ({ key, nb, en, type, total }). */
+/** Column list from standard keys ('sku') and/or overrides ({ key, nb, en, type, total, std }). */
 export function cols(list) {
   return list.filter(Boolean).map((c) => {
     const o = typeof c === 'string' ? { key: c } : c;
-    const base = STD[o.key] || { type: 'text', nb: o.key, en: o.key };
-    return { ...base, ...o };
+    // `std` borrows a standard column under another row key ({ key: 'status', std: 'lot_status' })
+    const { std, ...own } = o;
+    const base = STD[std || o.key] || { type: 'text', nb: o.key, en: o.key };
+    return { ...base, ...own };
   });
 }
 

@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.5.0 implementert** (fase 1–4 + installasjon). Endringer etter v0.4.0 er merket «v0.5». Dato: 2026-10-07. Eier: Alexander.
+Status: **v0.13.0 implementert**. Nye deler er merket med versjonen de kom i (siste: batch og utløpsdato, §6.11). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -86,6 +86,7 @@ Seed: `('MAIN','Hovedlager', is_default=true)`.
 | reorder_point | numeric | valgfritt (tilsvarer Cin7 `MinimumBeforeReorder`) |
 | reorder_qty | numeric | |
 | attributes | jsonb default '{}' | fri (brand, kategori, …) for UI-filtre |
+| lot_tracked | bool default false | v0.13.0: `true` = alt som kommer inn må oppgi batch/utløpsdato (§6.11). Eies av ledgeren |
 | synced_at | timestamptz | |
 
 Unique `(woo_product_id, woo_variation_id) nulls not distinct`. Et variabelt Woo-produkt er **ikke** en item — hver variasjon er en item. Bundles/`bundle_components` i v3 er utenfor v1 (komponentene er egne items; selve bundle-SKU-en registreres med `track_stock=false`).
@@ -433,10 +434,10 @@ Tynt lag: valider input (zod), kall RPC via `pg`, returnér JSON. Ingen forretni
 |---|---|
 | `VALIDATION` | 400 |
 | `UNAUTHORIZED` | 401 |
-| `ITEM_NOT_FOUND`, `LOCATION_NOT_FOUND`, `PO_NOT_FOUND`, `NOT_FOUND` | 404 |
+| `ITEM_NOT_FOUND`, `LOCATION_NOT_FOUND`, `PO_NOT_FOUND`, `NOT_FOUND`, `LOT_NOT_FOUND` (v0.13.0) | 404 |
 | `DUPLICATE_REF` (kun når `on_conflict=error`) | 409 |
-| `LAYER_CONSUMED`, `PO_LOCKED`, `ALREADY_REVERSED`, `LANDED_COST_POSTED` (v0.12.0) | 409 |
-| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID` | 422 |
+| `LAYER_CONSUMED`, `PO_LOCKED`, `ALREADY_REVERSED`, `LANDED_COST_POSTED` (v0.12.0), `LOT_CONFLICT` (v0.13.0) | 409 |
+| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID`, `LOT_REQUIRED` (v0.13.0) | 422 |
 | annet | 500 |
 
 - **Idempotens:** skrivende kall støtter `Idempotency-Key`-header; nøkkelen lagres i `inv.idempotency_key (key pk, response jsonb, created_at)` i 24 t og samme svar returneres ved retry. Webhooks/salg er i tillegg idempotente på `(ref_type, ref_id, ref_line)`.
@@ -478,7 +479,7 @@ Nedlastbare i v0.11.0: `/stock`, `/valuation`, `/movements`, `/items/:sku/moveme
 GET  /items?q=&active=&track_stock=&limit=&cursor=
 GET  /items/:sku                              → item + status (= én rad fra v_item_status) + locations[]
 POST /items/sync                              → upsert_items_from_catalog()   (manuell/cron)
-PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes? }   (Woo-felt kan ikke endres her)
+PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, lot_tracked? }   (Woo-felt kan ikke endres her)
 
 GET  /stock?sku=&skus=A,B,C&location=&negative=1&below_reorder=1&q=&limit=&cursor=&format=csv|xlsx|pdf
      → rader fra v_item_status (eller v_stock_by_location når location= er satt)
@@ -848,6 +849,86 @@ POST /landed-costs/:id/reverse  { note? }
 UI (per butikk): «Legg til frakt/toll» på varemottaket og på innkjøpsordren → forhåndsvisning (hvor mye går til lagerverdi,
 hvor mye til varekost på allerede solgte varer) → bokfør. Liste under Innkjøp med reverser-knapp.
 
+### 6.11 Batch og utløpsdato (v0.13.0, migrasjon 0101)
+
+For varer med holdbarhet (mat) og varer som må kunne spores per parti. En **batch** (`inv.lot`) er en egenskap ved
+FIFO-laget: hver enhet på lager ligger i nøyaktig ett lag, og laget kan tilhøre én batch (batchnummer + valgfri
+utløpsdato). Resten av ledgeren er uendret — bevegelser, saldo, månedsslutt og landed cost virker som før.
+
+**Datamodell**
+
+| | |
+|---|---|
+| `inv.lot` | `id`, `item_id`, `lot_number`, `expires_on` (date, valgfri), `note`. Unik per vare på `upper(btrim(lot_number))`. |
+| `inv.item.lot_tracked` | `true` = alt som kommer INN må oppgi batch (`422 LOT_REQUIRED`). Eies av ledgeren (som `reorder_point`) — Woo-synken rører den ikke. |
+| `inv.cost_layer.lot_id` | settes ved mottak / åpningsbalanse / justering inn. Avledede lag (overføring, reversering) arver batchen via `source_layer_id`. Sammensatt FK `(lot_id, item_id)` → en batch kan aldri havne på feil vare. |
+| `goods_receipt_line.lot_id`, `adjustment_line.lot_id`, `transfer_line.lot_id` | hvilken batch dokumentlinjen gjaldt (null = ikke batch-spesifikk). |
+
+`expires_on` er **siste dag varen kan selges**: en batch er utgått når dagens dato (i butikkens `timezone`) er *etter* `expires_on`.
+Mange varer har bare «best før» og ikke noe batchnummer: oppgis bare `expires_on`, får batchen datoen som nummer (`2027-03-31`).
+
+**Regler**
+
+1. **Inn:** linjer på varemottak, åpningsbalanse, justering (økning), retur og rå bevegelse tar `{ lot?, expires_on? }`.
+   Batchen opprettes første gang den sees. Samme batchnummer med en *annen* dato → `409 LOT_CONFLICT` (rett batchen med
+   `PATCH /lots/:id`, eller bruk et annet nummer). Én PO-linje kan mottas som flere mottakslinjer — én per batch.
+2. **Ut uten oppgitt batch:** tidligste utløpsdato først (batcher uten dato sist), deretter FIFO (`received_at`, `id`).
+   Varer uten batcher er uendret: ren FIFO. **Et salg tar utgåtte batcher til slutt** — plukkeren sender ikke utgått vare —
+   mens justering/avskriving uten batch tar eldste dato først.
+3. **Ut med oppgitt batch** (`lot` på linjen i justering, avskriving, overføring, salg utenom Woo): bare den batchen
+   konsumeres, og en navngitt batch kan aldri gå i minus (`422 INSUFFICIENT_STOCK` med `lot` i detaljene).
+   Woo-ordre oppgir aldri batch — de følger regel 2.
+4. **Kost følger batchen som faktisk konsumeres.** For batchvarer er kostflyten dermed «først utløpt, først ut», ikke
+   strengt «først inn, først ut».
+5. **Telling per batch:** `new_qty` + `lot` setter antallet *i den batchen* på lokasjonen. `new_qty` uten batch gjelder
+   varen totalt; øker den beholdningen på en batchstyrt vare, kreves batch (`LOT_REQUIRED`).
+6. **Batchen følger enhetene:** overføring og reversering beholder batchen. En retur går tilbake i batchen salget tok fra
+   (når salget tok varen fra nøyaktig én batch), ellers i batchen oppgitt på returlinjen, ellers uten batch — en retur
+   feiler aldri på `LOT_REQUIRED`. Revaluering beholder hver enhet i sin batch.
+7. **Utgått vare er på lager, men ikke disponibel:** `v_item_status.available` = beholdning på salgbare lokasjoner minus
+   utgått, og det er `available` som pushes til Woo. Utgått vare har fortsatt lagerverdi til den avskrives.
+   Setting `lot_expired_sellable=true` slår dette av (utgått teller som disponibel, og salg tar tidligste dato først).
+8. **Utløp er tid som går, ikke en bevegelse.** `inv.expire_lots()` kjører én gang per lokal dag (kalles av
+   `list_stock_push_due`, altså av push-workeren — ingen ny cron) og legger varer med batcher som har passert datoen
+   siden sist i push-køen. Dermed blir varen utsolgt i Woo dagen etter utløpsdato uten at noen gjør noe.
+
+**Settings:** `lot_expired_sellable` (`false`), `lot_expiring_days` (`30` — batchen er «går snart ut» når den har så
+mange dager eller færre igjen), `lot_expiry_checked_on` (intern).
+
+**Views:** `v_lot` (én rad per batch: `qty`, `value`, `qty_received`, `status`, `days_left`, `locations[]`), `v_lot_stock`
+(batch × lokasjon, kun rader med beholdning), `v_lot_movement` (alt inn og ut av en batch med ordre-referanse).
+`v_item_status` har fått `lot_tracked`, `on_hand_expired` og `next_expiry` (tidligste ikke-utgåtte dato).
+Status: `expired` | `expiring` | `ok` | `no_expiry`.
+
+**API**
+```
+GET   /lots?by=lot|location&skus=&q=&status=expired,expiring,ok,no_expiry&within_days=&location=&in_stock=&limit=&cursor=&format=csv|xlsx|pdf
+      → { data: [{ lot_id, sku, name, lot, expires_on, days_left, status, qty, value, qty_received, first_received_at, locations[] }],
+          totals: { qty, value }, next_cursor }      tidligste utløp først; default kun batcher med beholdning
+GET   /lots/:id        → batchen + movements[] { direction: in|out, type, qty, occurred_at, location, ref_type, ref_id, reference }
+                         — sporing: hvor kom den fra, og hvilke ordre fikk den (tilbakekalling)
+PATCH /lots/:id        { lot?, expires_on? (null fjerner datoen), note? }  — retter batchen; varen pushes til Woo på nytt
+PATCH /items/:sku      { lot_tracked: true|false }
+
+POST  /purchase-orders/:id/receive   lines: [{ sku, qty, lot?, expires_on? }]         én linje per batch
+POST  /adjustments                   lines: [{ sku, delta | new_qty, lot?, expires_on?, unit_cost? }]
+POST  /transfers                     lines: [{ sku, qty, lot? }]
+POST  /sales                         lines: [{ sku, qty, lot? }]
+POST  /sales/returns                 lines: [{ sku, qty, lot?, expires_on? }]
+POST  /opening-balance               rows:  [{ sku, location?, qty, unit_cost, lot?, expires_on? }]   én rad per batch,
+                                            idempotent per (sku × lokasjon × batch)
+```
+Bevegelser (`consumptions[]`, `layers[]`) og `GET /stock/:sku` (`layers[]`, `lots[]`) sier hvilken batch hvert lag tilhører.
+
+**Avskrive utgått vare:** `POST /adjustments { reason: "utgått", write_off: true, lines: [{ sku, new_qty: 0, lot: "<batch>" }] }`.
+
+**Ved innføring i en butikk:** sett `lot_tracked=true` på matvarene, og les inn åpningsbalansen med én rad per batch.
+Varer uten batch trenger ingen endring. UI (per butikk): batch + utløpsdato på mottakslinjen, en utløpsliste
+(`GET /lots?within_days=…`) med «avskriv»-knapp, og batcher på varekortet.
+
+**Ikke med:** serienummer, sperring/karantene av batch, automatisk avskriving av utgått vare (gjøres av et menneske),
+og buffer før utløp («ta ut av salg N dager før dato») — sistnevnte er en liten utvidelse av regel 7 hvis det trengs.
+
 ---
 
 ## 7. Woo-integrasjon i detalj
@@ -981,7 +1062,7 @@ inventory-ledger/
 ## 9. Utenfor v1 (bevisst)
 
 - Allokering/reservasjon ved ordre (Available = On Hand − Allocated). Kolonnen `allocated` og typen er forberedt; v2 legger til `allocation`-tabell og trekker ved `completed` i stedet.
-- Batch/serienummer, FEFO, utløpsdato.
+- ~~Batch, FEFO, utløpsdato~~ — levert i v0.13.0 (§6.11). Serienummer er fortsatt utenfor.
 - ~~Landed cost-fordeling etter mottak (fraktfaktura i ettertid)~~ — levert i v0.12.0 (§6.10).
 - Stocktake med låsing av lokasjon (v1: telling = adjustment med `reason='telling'`; UI kan bygge tellelister over `/stock`).
 - ~~Historisk verdsetting («lagerverdi per 31.12»)~~ — levert i v0.11.0 som månedsslutt + lager per dato (§6.8).
@@ -1021,6 +1102,9 @@ Alle med én item `KNIV-1`, lokasjon `MAIN` med mindre annet er sagt. Kost i NOK
 | T22 | Item med `track_stock=false` | Bevegelser tillatt, aldri push, `skipped` i push-status. |
 | T33 | Margin per salg (§6.9): salg 3 stk over to lag (2 @ 100, 1 @ 120); linje økt 1 → 3 → 2 og refundert 1; salg på negativ beholdning dekket av senere mottak; mottak på MAIN → overføring → salg fra BUTIKK; reversert salg | `v_sale_line_cost.cogs = 320` og to kilderader med riktig mottak/PO/leverandør; én rad per ordrelinje med riktig netto; `cost_estimated` `true → false` og `origin` `estimated → purchase`; PO spores gjennom overføringen (`root_layer_id`); reversert salg gir ingen rad; Σ `cogs` = ledgerens COGS. |
 | T34 | Landed cost (§6.10): mottak A 10 @ 100 + B 5 @ 400, A solgt 3 (Woo), 4 flyttet til BUTIKK og 1 solgt der, 1 avskrevet; frakt 300 etter verdi | A +10/enhet, B +40/enhet; `to_stock` 250, `to_cogs` 40, `to_other` 10; lagerverdi oppdatert på begge lokasjoner; salgene 330 og 110; `cogs_correction` 40; mottaket kan ikke reverseres (`409 LANDED_COST_POSTED`); reversering av landed cost gir alt tilbake og korreksjonene netto 0. I tillegg: `qty` over to delmottak via PO, `manual` i EUR, avrunding 100/3, reversert salg teller som lager, dekket estimat får frakten. |
+| T35 | Batch (§6.11): batchstyrt vare, mottak uten batch; lot L-LATE 10 @ 10 (utløper sist) mottatt før L-EARLY 10 @ 20; salg 12; utgått batch L-OLD; avskriving med navngitt batch; samme batchnummer med annen dato; bare dato | `422 LOT_REQUIRED`; salget tar hele L-EARLY først → COGS 220; salg hopper over utgått batch, justering tar den først; navngitt batch går aldri i minus (`INSUFFICIENT_STOCK`), ukjent batch `LOT_NOT_FOUND`; `LOT_CONFLICT`; batchen får datoen som nummer; salg over beholdning går fortsatt i minus og dekkes av neste mottak i dets batch; vare uten batch er ren FIFO. |
+| T36 | Batchen følger enhetene: åpningsbalanse per batch, overføring + reversering, salg + reversering, retur, telling per batch, revaluering, sporing, retting | Idempotent per (sku × lokasjon × batch); batchen beholdes gjennom overføring, reversering og revaluering; retur lander i batchen salget tok fra; `new_qty` + `lot` setter bare den batchen; `get_lot` viser salget med ordre-ref; `update_lot` retter nummer/dato (`LOT_CONFLICT` ved duplikat). |
+| T37 | Utgått og disponibel: batcher OK / utløper i dag / utgått, også på ikke-salgbar lokasjon; neste dag | `available` = salgbar beholdning − utgått; utløpsdatoen selv er siste gode dag; Woo får `available`; `lot_expired_sellable=true` tar utgått med igjen; `expire_lots()` legger varen i push-køen én gang per dag uten noen bevegelse; rettet dato gir varen tilbake; avskriving av utgått batch endrer ikke `available`. |
 
 ---
 

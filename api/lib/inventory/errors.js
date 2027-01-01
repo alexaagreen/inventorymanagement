@@ -1,4 +1,4 @@
-// inventory-ledger v0.12.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Error codes → HTTP status (spec §6.0) and Norwegian/English user-facing text for the UI.
 // Isomorphic: no server imports, safe in React.
@@ -10,6 +10,7 @@ export const STATUS_BY_CODE = {
   LOCATION_NOT_FOUND: 404,
   PO_NOT_FOUND: 404,
   SUPPLIER_NOT_FOUND: 404,
+  LOT_NOT_FOUND: 404,
   NOT_FOUND: 404,
   METHOD_NOT_ALLOWED: 405,
   DUPLICATE_REF: 409,
@@ -17,10 +18,12 @@ export const STATUS_BY_CODE = {
   PO_LOCKED: 409,
   ALREADY_REVERSED: 409,
   LANDED_COST_POSTED: 409,
+  LOT_CONFLICT: 409,
   RECONCILE_RUNNING: 409,
   IMMUTABLE: 409,
   INSUFFICIENT_STOCK: 422,
   COST_REQUIRED: 422,
+  LOT_REQUIRED: 422,
   OVER_RECEIPT: 422,
   PO_STATUS_INVALID: 422,
   UPSTREAM: 502,
@@ -62,7 +65,7 @@ const TEXT = {
   // Intentionally Norwegian: user-facing strings for shops whose UI is in Norwegian.
   no: {
     INSUFFICIENT_STOCK: (d) => d.on_hand != null
-      ? `Ikke nok på lager (${Number(d.on_hand)} på ${d.location || 'lokasjonen'}, prøvde å ta ${Number(d.requested)})`
+      ? `Ikke nok på lager (${Number(d.on_hand)} ${d.lot ? `i batch ${d.lot} ` : ''}på ${d.location || 'lokasjonen'}, prøvde å ta ${Number(d.requested)})`
       : 'Ikke nok på lager',
     COST_REQUIRED: (d) => `Varen ${d.sku || ''} har ingen kosthistorikk — oppgi enhetskost`.replace('  ', ' '),
     OVER_RECEIPT: (d) => `Mer enn bestilt: ${d.sku || ''} bestilt ${Number(d.qty_ordered)}, mottatt ${Number(d.qty_received)}`,
@@ -77,12 +80,17 @@ const TEXT = {
     LOCATION_NOT_FOUND: (d) => `Fant ikke lokasjonen ${d.location || ''}`.trim(),
     SUPPLIER_NOT_FOUND: (d) => `Fant ikke leverandøren ${d.supplier || ''}`.trim(),
     RECONCILE_RUNNING: () => 'En ordreavstemming kjører allerede — vent til den er ferdig',
+    LOT_REQUIRED: (d) => `${d.sku || 'Varen'} er batchstyrt — oppgi batchnummer eller utløpsdato`,
+    LOT_NOT_FOUND: (d) => `Fant ikke batch ${d.lot || d.lot_id || ''}${d.sku ? ` for ${d.sku}` : ''}`.replace('  ', ' '),
+    LOT_CONFLICT: (d) => d.given
+      ? `Batch ${d.lot || ''} er registrert med utløpsdato ${d.expires_on || '(ingen)'}, ikke ${d.given} — rett batchen eller bruk et annet batchnummer`
+      : `Batch ${d.lot || ''} finnes allerede${d.sku ? ` for ${d.sku}` : ''}`,
     UNAUTHORIZED: () => 'Du er ikke logget inn',
     fallback: 'Noe gikk galt',
   },
   en: {
     INSUFFICIENT_STOCK: (d) => d.on_hand != null
-      ? `Not enough stock (${Number(d.on_hand)} on ${d.location || 'location'}, tried to take ${Number(d.requested)})`
+      ? `Not enough stock (${Number(d.on_hand)} ${d.lot ? `in lot ${d.lot} ` : ''}on ${d.location || 'location'}, tried to take ${Number(d.requested)})`
       : 'Not enough stock',
     COST_REQUIRED: (d) => `${d.sku || 'This item'} has no cost history — enter a unit cost`,
     OVER_RECEIPT: (d) => `More than ordered: ${d.sku || ''} ordered ${Number(d.qty_ordered)}, already received ${Number(d.qty_received)}`,
@@ -97,6 +105,11 @@ const TEXT = {
     LOCATION_NOT_FOUND: (d) => `Location ${d.location || ''} not found`.replace('  ', ' '),
     SUPPLIER_NOT_FOUND: (d) => `Supplier ${d.supplier || ''} not found`.replace('  ', ' '),
     RECONCILE_RUNNING: () => 'An order reconcile is already running — wait for it to finish',
+    LOT_REQUIRED: (d) => `${d.sku || 'This item'} is lot tracked — enter a lot number or an expiry date`,
+    LOT_NOT_FOUND: (d) => `Lot ${d.lot || d.lot_id || ''} not found${d.sku ? ` for ${d.sku}` : ''}`.replace('  ', ' '),
+    LOT_CONFLICT: (d) => d.given
+      ? `Lot ${d.lot || ''} is registered with expiry ${d.expires_on || '(none)'}, not ${d.given} — correct the lot or use another lot number`
+      : `Lot ${d.lot || ''} already exists${d.sku ? ` for ${d.sku}` : ''}`,
     UNAUTHORIZED: () => 'You are not signed in',
     fallback: 'Something went wrong',
   },

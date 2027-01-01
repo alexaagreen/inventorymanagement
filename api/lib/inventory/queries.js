@@ -1,4 +1,4 @@
-// inventory-ledger v0.12.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.13.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Read queries for the list endpoints. No business logic — only filters,
 // sorting and keyset pagination over the views in schema `inv`.
@@ -44,7 +44,7 @@ export async function listItems({ q, active, track_stock, limit, cursor }) {
   const rank = q ? `case when upper(i.sku) = upper(${w.param(q)}) then 0 when i.sku ilike ${w.param(`${q}%`)} then 1 else 2 end,` : '';
   const rows = await sql(
     `select i.id, i.sku, i.name, i.woo_product_id, i.woo_variation_id, i.track_stock, i.active,
-            i.reorder_point, i.reorder_qty, i.attributes, i.synced_at,
+            i.reorder_point, i.reorder_qty, i.attributes, i.lot_tracked, i.synced_at,
             s.on_hand, s.available, s.avg_cost, s.last_purchase_cost
        from inv.item i join inv.v_item_status s on s.item_id = i.id
        ${w.sql} order by ${c ? '' : rank} upper(i.sku) limit ${limit + 1}`, w.params);
@@ -86,6 +86,7 @@ export async function listStock({ skus, location, negative, below_reorder, no_su
             s.on_hand, s.on_hand_sellable, s.allocated, s.available, s.on_order, s.next_delivery,
             s.stock_value, s.avg_cost, s.last_purchase_cost, s.last_purchase_at, s.last_movement_at,
             s.negative, s.below_reorder, s.reorder_point, s.open_consumption_qty, s.locations,
+            s.lot_tracked, s.on_hand_expired, s.next_expiry::text as next_expiry,
             pi.preferred_supplier_id, pi.preferred_supplier, pi.preferred_supplier_sku, coalesce(pi.supplier_count, 0) as supplier_count,
             pi.last_supplier_id, pi.last_supplier, pi.last_unit_cost, pi.last_currency, pi.last_unit_cost_nok, pi.last_po_number
        from inv.v_item_status s left join inv.v_item_purchase_info pi on pi.item_id = s.item_id
@@ -714,4 +715,51 @@ export async function saleSources({ from, to, group_by, source, order_id, skus, 
      ${w.sql} order by movement_id desc, layer_id_sort desc ${all ? '' : `limit ${limit + 1}`}`, w.params);
   const out = all ? { data: rows, next_cursor: null } : page(rows, limit, (r) => ({ m: r.movement_id, l: r.layer_id_sort }));
   return { ...base, ...out };
+}
+
+// ── Lots and expiry (v0.13.0, spec §6.11) ───────────────────────────────────
+export const LOT_STATUSES = ['expired', 'expiring', 'ok', 'no_expiry'];
+
+/**
+ * Lots. Default: lots with stock, earliest expiry first.
+ * by='lot' (default) one row per lot; by='location' one row per lot × location (only rows with stock).
+ * status: expired | expiring | ok | no_expiry (list). within_days: expires within N days (expired included).
+ * in_stock=false also lists lots that are empty (by='lot' only).
+ */
+export async function listLots({ by = 'lot', skus, q, status, within_days, location, in_stock = true, limit, cursor, all }) {
+  if (!['lot', 'location'].includes(by)) throw new InventoryError('VALIDATION', 'by must be lot or location');
+  const byLoc = by === 'location' || !!location;
+  const w = new Where();
+  if (skus) w.add('upper(v.sku) = any(?)', skus.map((x) => x.toUpperCase()));
+  if (q) w.add('(v.sku ilike ? or v.item_name ilike ? or v.lot_number ilike ?)', `%${q}%`, `%${q}%`, `%${q}%`);
+  if (status) {
+    const bad = status.filter((x) => !LOT_STATUSES.includes(x));
+    if (bad.length) throw new InventoryError('VALIDATION', `status must be one of ${LOT_STATUSES.join(', ')}`, { status: bad });
+    w.add('v.status = any(?)', status);
+  }
+  if (within_days != null) w.add('v.expires_on <= inv._today() + ?::int', within_days);
+  if (location) w.add('v.location_code = ?', String(location).toUpperCase());
+  if (!byLoc && in_stock) w.add('v.qty > 0');
+  const c = decodeCursor(cursor);
+  // Keyset on (expires_on nulls last, lot_id[, location])
+  const exp = "coalesce(v.expires_on, 'infinity'::date)";
+  if (c) {
+    if (byLoc) w.add(`(${exp}, v.lot_id, v.location_code) > (?::date, ?::bigint, ?)`, c.e, c.id, c.l);
+    else w.add(`(${exp}, v.lot_id) > (?::date, ?::bigint)`, c.e, c.id);
+  }
+  const cols = byLoc
+    ? `v.lot_id, v.sku, v.item_name as name, v.lot_number as lot, v.expires_on::text as expires_on, v.days_left, v.status,
+       v.location_code as location, v.sellable_online, v.qty, v.value, v.first_received_at`
+    : `v.lot_id, v.sku, v.item_name as name, v.lot_number as lot, v.expires_on::text as expires_on, v.days_left, v.status,
+       v.qty, v.value, v.qty_received, v.first_received_at, v.locations, v.note`;
+  const rows = await sql(
+    `select ${cols} from inv.${byLoc ? 'v_lot_stock' : 'v_lot'} v ${w.sql}
+      order by ${exp}, v.lot_id${byLoc ? ', v.location_code' : ''} ${all ? '' : `limit ${limit + 1}`}`, w.params);
+  const totals = {
+    qty: rows.slice(0, all ? rows.length : limit).reduce((a, r) => a + Number(r.qty), 0),
+    value: Math.round(rows.slice(0, all ? rows.length : limit).reduce((a, r) => a + Number(r.value), 0) * 100) / 100,
+  };
+  const cur = (r) => ({ e: r.expires_on || 'infinity', id: r.lot_id, l: r.location });
+  const out = all ? { data: rows, next_cursor: null } : page(rows, limit, cur);
+  return { ...out, totals };
 }
