@@ -1,4 +1,5 @@
 -- T15: Reverser salget i T1 → +12, lag 10@100 og 2@120 tilbake med opprinnelig received_at
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 select t.item('KNIV-1');
 select t.receive('KNIV-1', 10, 100, '2026-09-01');
 select t.receive('KNIV-1', 5, 120, '2026-09-05');

@@ -149,7 +149,7 @@ describe('v0.12.0 margin per sale + landed cost', () => {
 
   it('the agent guide lists the new endpoints', async () => {
     const g = (await call(guide)).body;
-    expect(g.version).toBe('0.14.0');
+    expect(g.version).toBe('0.15.0');
     for (const p of ['/api/inventory/reports/sale-costs', '/api/inventory/reports/sale-sources', '/api/inventory/landed-costs']) {
       expect(g.read.some((e) => e.path === p)).toBe(true);
     }

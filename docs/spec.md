@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.14.0 implementert**. Nye deler er merket med versjonen de kom i (siste: vedlegg på innkjøpsdokumenter, §6.12). Opprinnelig dato: 2026-10-07. Eier: Alexander.
+Status: **v0.15.0 implementert**. Nye deler er merket med versjonen de kom i (siste: korreksjon til 0 — lageret blir aldri stående i minus, §3.5b). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -53,6 +53,7 @@ Key/value, én rad per nøkkel. Seedes ved installasjon.
 |---|---|---|
 | `base_currency` | `NOK` | Valuta for all kost i ledgeren. |
 | `allow_negative_sale` | `true` | Om salg kan trekke beholdning under 0. |
+| `negative_correct_to_zero` | `true` | v0.15.0: en bevegelse som ender under 0 får straks en motbevegelse til 0 og en åpen sak (§3.5b). `false` = gammel oppførsel (§3.5). |
 | `woo_push_enabled` | `true` | Om outbox-worker skal pushe til Woo. |
 | `woo_push_floor_zero` | `true` | Push `max(available, 0)` til Woo (Woo-negativt lager bare hvis `false`). |
 | `po_number_prefix` | `PO-` | Prefix for PO-nummer. Sekvensen `inv.po_number_seq` settes per butikk (Skarpekniver fortsetter etter siste Cin7-nummer). |
@@ -299,6 +300,17 @@ Når et salg tar beholdningen under 0 (eller den allerede er under 0):
 - Ved neste **inngående** bevegelse på samme (item, location) dekkes udekkede konsum eldst-først (`layer_consumption where layer_id is null and covered_by_movement_id is null order by id`): raden får `layer_id` = det nye laget, `unit_cost` = lagets kost, `estimated=false`, `covered_by_movement_id` = mottaksbevegelsen; laget får `qty_remaining -= dekket`. Delvis dekking splitter konsum-raden i dekket + udekket. Deretter rekalkuleres `unit_cost`/`total_cost` på det opprinnelige salget, `cost_estimated = false` når alt er dekket, og differansen logges i `inv.cogs_correction`.
 - `stock_balance.value` teller bare faktiske lag (udekket konsum bidrar ikke med negativ verdi). `on_hand` kan være negativ.
 - `inv.v_open_consumption` lister alt udekket; Slack-varsel i `#lager` er UI-/cron-ansvar, ikke ledgerens.
+
+### 3.5b Korreksjon til 0 — lageret blir aldri stående i minus (v0.15.0, migrasjon 0103)
+Med `negative_correct_to_zero = true` (standard) gjelder dette i stedet for «negativ til neste mottak» i 3.5:
+
+1. **Motbevegelse.** Når en utgående bevegelse (i praksis salg) ender med `on_hand < 0`, bokfører `_post_out` straks en `adjustment_in` på nøyaktig det som mangler, med `ref_type = 'zero_correction'`, `reference = 'Correction to 0 · <salgets referanse>'` og estimert kost etter 3.5-rekkefølgen. Laget dekker det udekkede konsumet med en gang, så salget er ferdig kostet (`cost_estimated = false`), `v_open_consumption` er tom og `on_hand = 0`. Salgets egen `on_hand_after` viser minustallet; motbevegelsen viser 0.
+2. **Sak til et menneske.** `inv.zero_correction` får en rad med `status = 'open'`: vare, lokasjon, utløsende bevegelse, `on_hand_before`, `qty` (det som manglet). HTTP-laget varsler Slack (`api/lib/inventory/alerts.js`) én gang per sak og spør: er hylla tom, eller ligger det varer der?
+3. **Svar** (`resolve_zero_correction`, `POST /zero-corrections/:id/resolve`): `confirm` = korreksjonen stemmer, ingenting bokføres; `count` + `counted_qty` = det som ligger på hylla nå → lageret settes til det med en vanlig justering (`new_qty`). Ett svar lukker alle åpne saker for samme vare og lokasjon.
+4. **Mottak** legger seg i sin helhet på lager — ingenting forsvinner inn i gamle salg.
+5. **Salget tas tilbake uten at varer kommer inn** (Woo-ordren kanselleres eller linja reduseres, eller bevegelsen reverseres): enhetene fantes aldri, så `_post_in` tar dem ut igjen (`adjustment_out`, `ref_type = 'zero_correction'`, `ref_line = 'undo:<bevegelse>'`) — maks det som ble korrigert. En kansellert ordre lager dermed ikke lager. Er alt tatt tilbake mens saken er åpen, settes den til `cancelled`. **Ikke** ved refusjon med tilbakeføring (`woo_refund`) eller manuell retur: det er ekte varer. **Ikke** etter `count`: da er tellingen sannheten.
+
+Gjelder ikke lot-uttak (et navngitt lot kan aldri gå i minus) og ikke reverseringer. Forhåndssalg av varer som ikke er mottatt er bevisst ikke støttet her — det får i så fall en egen rutine.
 
 ### 3.6 Overføring mellom lokasjoner
 `transfer_out` konsumerer FIFO på fra-lokasjonen (negativt ikke tillatt). For **hvert konsumerte lag** opprettes et nytt lag på til-lokasjonen med samme `unit_cost` og **samme `received_at`** (varen beholder sin plass i FIFO-køen, jf. Cin7-innstillingen «Update Stock Received Date with Transfer Completion Date» = av). `transfer_in`-bevegelsen får `unit_cost` = vektet snitt, `metadata.layers = [{from_layer_id, qty, unit_cost, received_at}]`. Begge bevegelser i én transaksjon.
@@ -1010,6 +1022,17 @@ virusskanning, versjonering av samme fil, og vedlegg på justeringer/overføring
 
 ---
 
+### 6.13 Korreksjon til 0 (v0.15.0, migrasjon 0103)
+
+```
+GET  /zero-corrections?status=open|confirmed|counted|cancelled|all&sku=&location=&limit=&cursor=
+POST /zero-corrections/:id/resolve   { action: 'confirm', note? } | { action: 'count', counted_qty, note? }
+```
+
+Radene: `id, sku, item_name, location, status, qty, qty_undone, on_hand_before, on_hand_now, unit_cost, trigger { movement_id, type, qty, reference, ref_type, ref_id, occurred_at, created_by }, correction_movement_id, counted_qty, adjustment_id, adjustment_number, resolved_by/at/note, notified_at, created_at`. Se §3.5b for reglene.
+
+**Slack-varsel.** `notifyZeroCorrections()` kjøres etter hvert vellykket skrivekall (`route()`) og etter ordre-webhooken, før svaret sendes. Den henter uvarslede åpne saker (`claim_zero_correction_alerts`, maks 7 dager gamle), sender én melding per sak og legger saken tilbake hvis Slack feiler. Oppsett: `INVENTORY_SLACK_BOT_TOKEN` (ellers `SLACK_BOT_TOKEN`), kanal fra `INVENTORY_SLACK_CHANNEL` (ellers `inventoryConfig.slackChannel`), lenkebase fra `INVENTORY_UI_BASE_URL` (ellers `BASE_URL`/`NEXTAUTH_URL`) → `/inventory/zero-corrections?open=<id>`. Uten token/kanal sendes ingenting og sakene blir liggende i køen. Et varsel kan aldri få et salg til å feile.
+
 ## 7. Woo-integrasjon i detalj
 
 ### 7.1 Produktmaster → `inv.item`
@@ -1184,6 +1207,7 @@ Alle med én item `KNIV-1`, lokasjon `MAIN` med mindre annet er sagt. Kost i NOK
 | T35 | Batch (§6.11): batchstyrt vare, mottak uten batch; lot L-LATE 10 @ 10 (utløper sist) mottatt før L-EARLY 10 @ 20; salg 12; utgått batch L-OLD; avskriving med navngitt batch; samme batchnummer med annen dato; bare dato | `422 LOT_REQUIRED`; salget tar hele L-EARLY først → COGS 220; salg hopper over utgått batch, justering tar den først; navngitt batch går aldri i minus (`INSUFFICIENT_STOCK`), ukjent batch `LOT_NOT_FOUND`; `LOT_CONFLICT`; batchen får datoen som nummer; salg over beholdning går fortsatt i minus og dekkes av neste mottak i dets batch; vare uten batch er ren FIFO. |
 | T36 | Batchen følger enhetene: åpningsbalanse per batch, overføring + reversering, salg + reversering, retur, telling per batch, revaluering, sporing, retting | Idempotent per (sku × lokasjon × batch); batchen beholdes gjennom overføring, reversering og revaluering; retur lander i batchen salget tok fra; `new_qty` + `lot` setter bare den batchen; `get_lot` viser salget med ordre-ref; `update_lot` retter nummer/dato (`LOT_CONFLICT` ved duplikat). |
 | T37 | Utgått og disponibel: batcher OK / utløper i dag / utgått, også på ikke-salgbar lokasjon; neste dag | `available` = salgbar beholdning − utgått; utløpsdatoen selv er siste gode dag; Woo får `available`; `lot_expired_sellable=true` tar utgått med igjen; `expire_lots()` legger varen i push-køen én gang per dag uten noen bevegelse; rettet dato gir varen tilbake; avskriving av utgått batch endrer ikke `available`. |
+| T39 | Korreksjon til 0 (§3.5b): salg 3 på beholdning 1 → motbevegelse +2 @ estimert kost, 0 på lager, salget ferdig kostet; mottak legger seg i sin helhet; `confirm` og `count` (justering til talt antall, lukker alle åpne for varen); Woo-ordre redusert og kansellert → ingen oppfunnet beholdning (delvis ekte lager kommer tilbake); reversert salg; retur etter telling er ekte vare; varselkø (claim/release); regelen av → gammel oppførsel. |
 
 ---
 

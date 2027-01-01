@@ -69,3 +69,10 @@ declare v jsonb := inv.verify_integrity();
 begin
   if not (v->>'ok')::boolean then raise exception 'ASSERT FAILED: integrity %', v->'issues'; end if;
 end $$;
+
+-- v0.15.0: stock is corrected to 0 by default. Tests of the old behaviour (§3.5: negative stock,
+-- covered by the next receipt) switch the rule off first.
+create or replace function t.legacy_negative() returns void
+language sql as $$
+  update inv.settings set value = 'false' where key = 'negative_correct_to_zero'
+$$;

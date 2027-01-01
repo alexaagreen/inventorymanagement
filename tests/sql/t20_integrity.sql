@@ -1,4 +1,5 @@
 -- T20: verify_integrity etter en blandet sekvens + immutabilitet + rebuild
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 insert into inv.location (code, name) values ('BUTIKK', 'Butikk');
 select t.item('A'); select t.item('B');
 select t.receive('A', 10, 100, '2026-09-01');

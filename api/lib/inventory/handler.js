@@ -1,4 +1,4 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // route({ GET, POST, … }) — shared wrapper for all /api/inventory/* routes:
 //   * method dispatch (405 with Allow header)
@@ -10,6 +10,7 @@ import { authenticate } from './auth';
 import { InventoryError, fromPgError } from './errors';
 import { sql } from './rpc';
 import { kickPush } from './woo-push';
+import { notifyZeroCorrections } from './alerts';
 
 const WRITE = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -61,6 +62,9 @@ export function route(methods, { auth = true, noPush = false } = {}) {
           [String(idemKey), req.method, String(req.url || ''), status, JSON.stringify(payload ?? null)],
         ).catch(() => {});
       }
+      // A write may have taken stock below 0 → corrected to 0 (§3.5b). Announce it before answering:
+      // work started after the response is not guaranteed to finish on serverless.
+      if (WRITE.has(req.method) && status < 300) await notifyZeroCorrections().catch(() => {});
       res.status(status).json(payload ?? null);
       // Write done → ask the push worker to update Woo now (cron is the guarantee).
       if (WRITE.has(req.method) && status < 300 && !noPush) kickPush();

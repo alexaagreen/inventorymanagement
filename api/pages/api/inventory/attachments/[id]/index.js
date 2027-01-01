@@ -1,4 +1,4 @@
-// inventory-ledger v0.14.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 import { attachmentRoute } from '../../../../../lib/inventory/attachments';
 
 // GET    /api/inventory/attachments/:id   → metadata (file name, type, size, sha256, content_path | url)

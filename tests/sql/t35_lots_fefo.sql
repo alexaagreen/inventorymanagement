@@ -1,5 +1,6 @@
 -- T35 (v0.13.0, spec §6.11): lots — LOT_REQUIRED, earliest expiry first, cost follows the lot,
 -- a sale leaves expired lots for last, a named lot never goes negative.
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 create or replace function t.receive_lot(p_sku text, p_qty numeric, p_cost numeric, p_lot text, p_exp date,
   p_loc text default null) returns jsonb
 language plpgsql as $$

@@ -1,4 +1,5 @@
 -- T7: on_hand 0, siste kjøp @120. Salg 2 → −2 estimert 240. Mottak 10@130 dekker → 260, korreksjon +20
+select t.legacy_negative();  -- this file tests negative stock (§3.5), not correction to 0 (§3.5b, t39)
 select t.item('KNIV-1');
 select t.receive('KNIV-1', 1, 120, '2026-09-01');
 select inv.record_sale('{"ref_id":"S0","lines":[{"sku":"KNIV-1","qty":1}]}');
