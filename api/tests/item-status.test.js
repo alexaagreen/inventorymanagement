@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { call, item } from './helpers';
 import itemRoute from '../pages/api/inventory/items/[sku]';
 import itemsRoute from '../pages/api/inventory/items/index';
+import stockRoute from '../pages/api/inventory/stock/index';
+import stockItemRoute from '../pages/api/inventory/stock/[sku]';
 import poRoute from '../pages/api/inventory/purchase-orders/index';
 
 describe('v0.17.0 item status and food data', () => {
@@ -26,5 +28,20 @@ describe('v0.17.0 item status and food data', () => {
     const r = await call(itemsRoute, { query: { q: 'IST-', status: 'do_not_purchase,deprecated' } });
     expect(r.body.data.map((x) => x.sku)).toEqual(['IST-1']);
     expect(r.body.data[0].status).toBe('do_not_purchase');
+  });
+
+  it('GET /stock carries and filters on status, also as csv', async () => {
+    const r = await call(stockRoute, { query: { q: 'IST-', status: 'do_not_purchase' } });
+    expect(r.status).toBe(200);
+    expect(r.body.data.map((x) => [x.sku, x.status])).toEqual([['IST-1', 'do_not_purchase']]);
+    expect(r.body.data[0]).toHaveProperty('brand');
+    expect((await call(stockRoute, { query: { q: 'IST-', format: 'csv' } })).status).toBe(200);
+  });
+
+  it('GET /stock/:sku gives store data as product', async () => {
+    const r = await call(stockItemRoute, { query: { sku: 'IST-1' } });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ sku: 'IST-1', status: 'do_not_purchase', attributes_ops: {}, attributes_store: {} });
+    for (const k of ['brand', 'regular_price', 'current_price', 'images', 'categories', 'tags', 'store_status']) expect(r.body.product).toHaveProperty(k);
   });
 });

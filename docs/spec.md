@@ -1071,7 +1071,9 @@ Radene: `id, sku, item_name, location, status, qty, qty_undone, on_hand_before, 
 - `below_reorder` er bare sann for `active`.
 - `active` (boolean) er noe annet: om produktet finnes i nettbutikken. Den skrives av synken.
 
-`ingredients` (tekst), `allergens` (liste med navn) og `storage_advice` (tekst) eies også av ledgeren. **En tom allergenliste betyr «ikke utfylt», aldri «uten allergener».** Alle feltene er med i `v_item_status` og `v_product`. `GET /items?status=` filtrerer.
+`ingredients` (tekst), `allergens` (liste med navn) og `storage_advice` (tekst) eies også av ledgeren. **En tom allergenliste betyr «ikke utfylt», aldri «uten allergener».** Alle feltene er med i `v_item_status` og `v_product`. `GET /items?status=` og `GET /stock?status=` filtrerer.
+
+`GET /items/:sku` og `GET /stock/:sku` gir også `product`: nettbutikkdataene fra §6.14 (merke, priser, bilder, kategorier, tagger, tekst, vekt). De er skrivebeskyttet i API-et.
 
 ## 7. Woo-integrasjon i detalj
 
