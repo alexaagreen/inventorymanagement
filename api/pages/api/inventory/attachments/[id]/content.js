@@ -1,4 +1,4 @@
-// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 import { attachmentContentRoute } from '../../../../../lib/inventory/attachments';
 
 // GET /api/inventory/attachments/:id/content[?download=1] → the file (PDF and images open in the browser,

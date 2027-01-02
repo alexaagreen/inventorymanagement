@@ -1,4 +1,4 @@
-// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Item sync treats draft, pending and private Woo products as active (so they can be put on a
 // purchase order; trash stays inactive), and the auto path supplements the storefront mirror with
@@ -293,6 +293,91 @@ export function mapWooProduct(p, variations = [], rules = { mode: 'woo_manage_st
   }];
 }
 
+// ── Product data (v0.16.0) ─────────────────────────────────────────────────
+
+const text = (v) => (v == null || String(v).trim() === '' ? null : String(v));
+const number = (v) => (text(v) == null || !Number.isFinite(Number(v)) ? null : Number(v));
+/** Woo *_gmt dates have no zone. */
+const gmt = (v) => (text(v) == null ? null : /(Z|[+-]\d\d:?\d\d)$/.test(v) ? v : `${v}Z`);
+const image = (i) => ({ id: i.id ?? null, src: i.src, alt: i.alt || '' });
+const term = (c) => ({ id: c.id, name: c.name, slug: c.slug });
+
+/**
+ * attributes_store: every Woo attribute as { name: [values] }, plus the fields the shop has chosen in
+ * config.js (inventoryConfig.storeFields). Woo has a lot of plugin meta, so meta is never taken by default.
+ * For a variation its own value replaces the parent's list of options.
+ */
+function storeAttributes(p, v, storeFields) {
+  const out = {};
+  for (const a of p.attributes || []) if (a?.name) out[a.name] = a.options ?? (a.option != null ? [a.option] : []);
+  for (const a of v?.attributes || []) if (a?.name && a.option) out[a.name] = [a.option];
+  const pick = (src, key) => src?.[key] ?? (src?.meta_data || []).find((m) => m.key === key)?.value;
+  for (const key of storeFields) {
+    const value = pick(v, key) ?? pick(p, key);
+    if (value != null && value !== '') out[key] = value;
+  }
+  return out;
+}
+
+/** Woo product (+ variations) → rows for inv.sync_product_data. A variation inherits what it lacks from its parent. */
+export function mapWooProductData(p, variations = [], storeFields = inventoryConfig?.storeFields || []) {
+  const row = (v) => {
+    const own = v || p;
+    const gallery = (p.images || []).filter((i) => i?.src).map(image);
+    const images = v?.image?.src ? [image(v.image), ...gallery.filter((i) => i.src !== v.image.src)] : gallery;
+    return {
+      woo_product_id: p.id,
+      woo_variation_id: v ? v.id : null,
+      store_type: v ? 'variation' : text(p.type),
+      // A variation is never more published than its parent.
+      store_status: text(v && p.status === 'publish' ? v.status || 'publish' : p.status),
+      brand: text(p.brands?.[0]?.name),
+      permalink: text(own.permalink) ?? text(p.permalink),
+      image_url: images[0]?.src ?? null,
+      images,
+      categories: (p.categories || []).map(term),
+      tags: (p.tags || []).map((t) => t.name).filter(Boolean),
+      short_description: text(p.short_description),
+      description: text(v?.description) ?? text(p.description),
+      regular_price: number(own.regular_price),
+      sale_price: number(own.sale_price),
+      sale_from: gmt(own.date_on_sale_from_gmt),
+      sale_to: gmt(own.date_on_sale_to_gmt),
+      tax_class: text(own.tax_class),
+      weight: number(own.weight) ?? number(p.weight),
+      attributes_store: storeAttributes(p, v, storeFields),
+    };
+  };
+  return p.type === 'variable' ? variations.map(row) : [row(null)];
+}
+
+const PRODUCT_DATA_CHUNK = 200; // rows per call — descriptions make the rows large
+
+/**
+ * Store product data for a catalog whose items are already upserted. Never throws: stock depends on the
+ * item sync, and a bad product field must not stop it. Errors are returned per chunk.
+ */
+async function syncProductData(catalog) {
+  const out = { updated: 0, unchanged: 0, not_found: 0, errors: [] };
+  let rows;
+  try {
+    rows = catalog.flatMap(({ product, variations }) => mapWooProductData(product, variations));
+  } catch (err) {
+    out.errors.push(err.message);
+    return out;
+  }
+  for (let i = 0; i < rows.length; i += PRODUCT_DATA_CHUNK) {
+    try {
+      const r = await rpc('sync_product_data', { items: rows.slice(i, i + PRODUCT_DATA_CHUNK) });
+      out.updated += r.updated; out.unchanged += r.unchanged; out.not_found += r.not_found;
+    } catch (err) {
+      out.errors.push(`rows ${i + 1}–${Math.min(i + PRODUCT_DATA_CHUNK, rows.length)}: ${err.message}`);
+    }
+  }
+  if (out.errors.length) console.error('[inventory] product data sync:', out.errors.slice(0, 5).join(' | '));
+  return out;
+}
+
 async function catalogFromProducts(products) {
   const out = [];
   for (const p of products) {
@@ -358,6 +443,10 @@ function mergeCatalogSync(catalog, unpublished) {
  * turned off. On the auto path those statuses are read from Woo first and
  * upserted afterwards with deactivate_missing false: published rows are not
  * written again, and the drafts stay active.
+ *
+ * Product data (brand, prices, images, attributes_store …) is stored from what Woo REST returns. On the
+ * mirror path that is only the unpublished products; published ones get it from the product webhook or
+ * from a run with source 'woo'.
  */
 export async function syncItems({ source = 'auto' } = {}) {
   if (source !== 'woo') {
@@ -368,20 +457,23 @@ export async function syncItems({ source = 'auto' } = {}) {
       if (source === 'auto' && wooConfigured()) {
         // Map before the adapter. If Woo fails here, deactivate_missing has
         // not run, so previously synced drafts stay active.
-        const items = await mapCatalogToItems(await fetchUnpublishedWooCatalog());
+        const gap = await fetchUnpublishedWooCatalog();
+        const items = await mapCatalogToItems(gap);
         const catalog = await rpc('upsert_items_from_catalog', []);
         const unpublished = items.length
           ? await rpc('upsert_items', { items, deactivate_missing: false })
           : { upserted: 0, deactivated: 0, skipped: [] };
-        return mergeCatalogSync(catalog, unpublished);
+        return { ...mergeCatalogSync(catalog, unpublished), product_data: await syncProductData(gap) };
       }
       return { source: 'catalog_adapter', ...(await rpc('upsert_items_from_catalog', [])) };
     }
     if (source === 'catalog') return { source: 'catalog_adapter', error: 'storefront mirror (public.products) not found in the inventory database' };
   }
   if (!wooConfigured()) throw new WooError(0, 'No catalog adapter and WooCommerce is not configured');
-  const items = await mapCatalogToItems(await fetchWooCatalog());
-  return { source: 'woo', ...(await rpc('upsert_items', { items, deactivate_missing: true })) };
+  const catalog = await fetchWooCatalog();
+  const items = await mapCatalogToItems(catalog);
+  const res = await rpc('upsert_items', { items, deactivate_missing: true });
+  return { source: 'woo', ...res, product_data: await syncProductData(catalog) };
 }
 
 /** Upsert one product (webhook product.created/updated). */
@@ -400,7 +492,7 @@ export async function upsertWooProduct(product) {
         where woo_product_id = $1 and woo_variation_id is not null and active
           and not (woo_variation_id = any($2::bigint[]))`, [product.id, keep]);
   }
-  return res;
+  return { ...res, product_data: await syncProductData([{ product, variations }]) };
 }
 
 export async function deactivateWooProduct(productId) {

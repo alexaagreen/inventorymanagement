@@ -1,4 +1,4 @@
-// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 import { route } from '../../../../../lib/inventory/handler';
 import { getDoc, requireDocId } from '../../../../../lib/inventory/queries';
 import { InventoryError } from '../../../../../lib/inventory/errors';

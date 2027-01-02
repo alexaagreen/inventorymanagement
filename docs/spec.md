@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.15.0 implementert**. Nye deler er merket med versjonen de kom i (siste: korreksjon til 0 — lageret blir aldri stående i minus, §3.5b). Opprinnelig dato: 2026-10-07. Eier: Alexander.
+Status: **v0.16.0 implementert**. Nye deler er merket med versjonen de kom i (siste: produktdata på varen, §6.14). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -87,6 +87,9 @@ Seed: `('MAIN','Hovedlager', is_default=true)`.
 | reorder_point | numeric | valgfritt (tilsvarer Cin7 `MinimumBeforeReorder`) |
 | reorder_qty | numeric | |
 | attributes | jsonb default '{}' | fri (brand, kategori, …) for UI-filtre |
+| attributes_ops | jsonb default '{}' | v0.16.0: intern lekeplass for drift, §6.14. Synken rører den aldri |
+| attributes_store | jsonb default '{}' | v0.16.0: butikkspesifikke data fra Woo. Skrives bare av synken |
+| brand, image_url, images, permalink, categories, tags, short_description, description, regular_price, sale_price, sale_from, sale_to, tax_class, weight, store_type, store_status | | v0.16.0: produktdata fra Woo, §6.14 |
 | lot_tracked | bool default false | v0.13.0: `true` = alt som kommer inn må oppgi batch/utløpsdato (§6.11). Eies av ledgeren |
 | synced_at | timestamptz | |
 
@@ -358,7 +361,7 @@ Felles: `sku` matches case-insensitivt og trimmet; `location` er `code` (utelatt
 ### 5.1 Varer
 ```
 inv.upsert_item(p jsonb) → inv.item (jsonb)
-  p: { sku, woo_product_id?, woo_variation_id?, name?, track_stock?, active?, reorder_point?, reorder_qty?, attributes? }
+  p: { sku, woo_product_id?, woo_variation_id?, name?, track_stock?, active?, reorder_point?, reorder_qty?, attributes?, attributes_ops? }
   Matcher på (woo_product_id, woo_variation_id) først, deretter sku. SKU-bytte på samme Woo-id oppdaterer sku (historikk følger item_id).
 inv.upsert_items_from_catalog() → { upserted int, deactivated int }
   Leser public.products (+ public.product_variations hvis finnes) — adapter per butikk, se §7.1.
@@ -493,7 +496,7 @@ Nedlastbare i v0.11.0: `/stock`, `/valuation`, `/movements`, `/items/:sku/moveme
 GET  /items?q=&active=&track_stock=&limit=&cursor=
 GET  /items/:sku                              → item + status (= én rad fra v_item_status) + locations[]
 POST /items/sync                              → upsert_items_from_catalog()   (manuell/cron)
-PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, lot_tracked? }   (Woo-felt kan ikke endres her)
+PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, attributes_ops?, lot_tracked? }   (Woo-felt kan ikke endres her)
 
 GET  /stock?sku=&skus=A,B,C&location=&negative=1&below_reorder=1&q=&limit=&cursor=&format=csv|xlsx|pdf
      → rader fra v_item_status (eller v_stock_by_location når location= er satt)
@@ -1032,6 +1035,25 @@ POST /zero-corrections/:id/resolve   { action: 'confirm', note? } | { action: 'c
 Radene: `id, sku, item_name, location, status, qty, qty_undone, on_hand_before, on_hand_now, unit_cost, trigger { movement_id, type, qty, reference, ref_type, ref_id, occurred_at, created_by }, correction_movement_id, counted_qty, adjustment_id, adjustment_number, resolved_by/at/note, notified_at, created_at`. Se §3.5b for reglene.
 
 **Slack-varsel.** `notifyZeroCorrections()` kjøres etter hvert vellykket skrivekall (`route()`) og etter ordre-webhooken, før svaret sendes. Den henter uvarslede åpne saker (`claim_zero_correction_alerts`, maks 7 dager gamle), sender én melding per sak og legger saken tilbake hvis Slack feiler. Oppsett: `INVENTORY_SLACK_BOT_TOKEN` (ellers `SLACK_BOT_TOKEN`), kanal fra `INVENTORY_SLACK_CHANNEL` (ellers `inventoryConfig.slackChannel`), lenkebase fra `INVENTORY_UI_BASE_URL` (ellers `BASE_URL`/`NEXTAUTH_URL`) → `/inventory/zero-corrections?open=<id>`. Uten token/kanal sendes ingenting og sakene blir liggende i køen. Et varsel kan aldri få et salg til å feile.
+
+### 6.14 Produktdata (v0.16.0, migrasjon 0104)
+
+`inv.item` er butikkens samlede produktregister. `/items/sync` og produkt-webhooken henter allerede hele produktet fra Woo; fra v0.16.0 lagres det også.
+
+| Hvor | Innhold | Skrives av |
+|---|---|---|
+| Faste kolonner | `brand, image_url, images, permalink, categories, tags, short_description, description, regular_price, sale_price, sale_from, sale_to, tax_class, weight, store_type, store_status` | synken |
+| `attributes_store` | alle Woo-attributter som `{"HRC": ["60-61"]}`, pluss feltene butikken velger i `inventoryConfig.storeFields` (toppfelt eller meta-nøkkel) | synken |
+| `attributes` | **systemverdier** (uendret fra før): `barcode`, `main_category`, `hs_code`, `country_of_origin` | `PATCH /items/:sku` (erstatter hele objektet) |
+| `attributes_ops` | **intern lekeplass**: drift kan legge inn hva de vil. Ingen systemlogikk skal avhenge av det som står her | `PATCH /items/:sku` (erstatter hele objektet) |
+
+- **Pris, antall og kost legges aldri i jsonb-feltene.** Prisen er slik den står i Woo, og følger butikkens mva-innstilling der. Vekt er i Woos vektenhet.
+- **Synken rører aldri `attributes` eller `attributes_ops`.** En verdi som fjernes i Woo, fjernes i de faste kolonnene og i `attributes_store`.
+- Varianter arver merke, kategorier, tagger, tekst, bilder og vekt fra hovedproduktet når de ikke har egne.
+- `inv.sync_product_data({items})` oppdaterer bare varer som finnes og bare rader med endring. Svaret fra `/items/sync` har `product_data: { updated, unchanged, not_found, errors }`. En feil her stopper ikke varesynken.
+- Butikker som synker fra nettbutikkens speil (`source: 'auto'`) får produktdata for publiserte varer via webhooken eller en kjøring med `source: 'woo'`.
+
+**`inv.v_product`** har én rad per vare: produktdata, `current_price` (tilbudspris når tilbudet gjelder nå), strekkode, hovedkategori, HS-kode og opprinnelsesland fra `attributes` som egne kolonner, beholdning, kost, og siste og foretrukket leverandør. Bruk det viewet når noe trenger «alt om produktet».
 
 ## 7. Woo-integrasjon i detalj
 
