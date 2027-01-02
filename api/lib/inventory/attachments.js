@@ -1,4 +1,4 @@
-// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.17.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Files on purchasing documents (spec §6.12): upload, list, download, delete.
 //   export const config = { api: { bodyParser: false } };          // the route file must export this

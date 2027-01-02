@@ -72,7 +72,7 @@ declare o jsonb := '{"id": 9001, "number": "9001", "status": "processing", "date
 begin
   perform inv.apply_woo_order(o);
   perform t.eq(t.on_hand('Z-3'), 0.000, 'woo sale corrected to 0');
-  perform t.eq((select status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-3'), 'open', 'open');
+  perform t.eq((select z.status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-3'), 'open', 'open');
   -- line reduced 3 → 2: one unit back, one unit undone
   perform inv.apply_woo_order(jsonb_set(o, '{line_items,0,quantity}', '2'));
   perform t.eq(t.on_hand('Z-3'), 0.000, 'line reduced: still 0');
@@ -80,7 +80,7 @@ begin
   -- cancelled: the rest comes back and is undone; nothing left to confirm
   perform inv.apply_woo_order(jsonb_set(jsonb_set(o, '{line_items,0,quantity}', '2'), '{status}', '"cancelled"'));
   perform t.eq(t.on_hand('Z-3'), 0.000, 'cancelled: 0, no invented stock');
-  perform t.eq((select status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-3'), 'cancelled', 'correction cancelled');
+  perform t.eq((select z.status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-3'), 'cancelled', 'correction cancelled');
   perform t.eq(t.value('Z-3'), 0.00, 'no value');
   perform t.integrity();
 end $$;
@@ -108,7 +108,7 @@ begin
   perform t.eq(t.on_hand('Z-5'), 0.000, 'corrected');
   perform inv.reverse_movement(v_sale, 'test');
   perform t.eq(t.on_hand('Z-5'), 0.000, 'reversed: 0');
-  perform t.eq((select status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-5'), 'cancelled', 'cancelled');
+  perform t.eq((select z.status from inv.zero_correction z join inv.item i on i.id = z.item_id where i.sku = 'Z-5'), 'cancelled', 'cancelled');
   perform t.integrity();
 end $$;
 

@@ -72,6 +72,7 @@ og snakker bare HTTP mot `/api/inventory/*`.
 | `migrations/0102_inv_attachments.sql` | v0.14.0: vedlegg — `inv.attachment` (fil som bytea eller lenke) på innkjøpsordre, varemottak og landed cost; `add_attachment(p, bytes)` (type-, størrelses- og signatursjekk, idempotent på sha256), `delete_attachment` (innholdet fjernes, raden står), `_find_document` (uuid eller nummer), settings `attachment_max_bytes`/`attachment_content_types`. `_po_json`/`_receipt_json`/`_landed_cost_json` har `attachments[]` (spec §6.12) |
 | `migrations/0103_inv_correct_to_zero.sql` | v0.15.0: lageret blir aldri stående i minus (spec §3.5b) — `_post_out` kaller `_correct_to_zero` (motbevegelse `adjustment_in`, ref_type `zero_correction`), `_post_in` kaller `_zero_correction_undo` når salget tas tilbake; tabell `inv.zero_correction`, `resolve_zero_correction`, varselkø (`claim_`/`release_zero_correction_alerts`). Setting `negative_correct_to_zero`. Tester av gammel negativ-oppførsel starter med `select t.legacy_negative();` |
 | `migrations/0104_inv_product_data.sql` | v0.16.0: produktdata på `inv.item` (faste kolonner + `attributes_store` fra synken, `attributes_ops` som intern lekeplass ingen systemlogikk skal avhenge av; `attributes` er systemverdier og uendret), `sync_product_data`, viewet `v_product` (spec §6.14) |
+| `migrations/0105_inv_item_status_food.sql` | v0.17.0: `item.status` (`active`/`do_not_purchase`/`deprecated`, sperrer nye PO-linjer i `_po_replace_lines`), `ingredients`, `allergens`, `storage_advice` (spec §6.15) |
 | `scripts/install.mjs` | installerer i butikk: `--api`, `--migrations`, `--check`, `--dry-run`, `--force` |
 | `api/lib/inventory/config.example.js` | mal for butikkens `config.js` (NextAuth `getToken` / `getServerSession`) |
 | `api/lib/inventory/` | HTTP-laget: `db` (egen pool), `rpc` (inv.* → jsonb, feilmapping), `handler` (route-wrapper: auth, 405, Idempotency-Key, feil), `queries` (lister/keyset), `auth`, `errors` (kode→status + norsk brukertekst), `export` (**standarden for nedlasting**: csv/xlsx/pdf, standardkolonner) + `xlsx`/`pdf`/`csv` (skrivere), `client` (fetch-helper + `exportUrl` for UI), `config` (**butikk-spesifikk, overskrives ikke**) |
@@ -128,7 +129,7 @@ cd api && npm ci && npm test && npm run build
 - Offentlige funksjoner tar/returnerer `jsonb`. Interne har `_`-prefiks og typede args.
 - Feil: `inv._raise('<CODE>', 'tekst', '{detaljer}')` → `P0001`, message `CODE: tekst`,
   detail = json. Kodene og HTTP-mapping står i spec §6.0. Nye koder:
-  `ALREADY_REVERSED` (409), `LANDED_COST_POSTED` (409, v0.12.0), `LOT_REQUIRED` (422), `LOT_NOT_FOUND` (404),
+  `ALREADY_REVERSED` (409), `LANDED_COST_POSTED` (409, v0.12.0), `LOT_REQUIRED` (422), `ITEM_NOT_PURCHASABLE` (422, v0.17.0), `LOT_NOT_FOUND` (404),
   `LOT_CONFLICT` (409) (v0.13.0), `ATTACHMENT_TOO_LARGE` (413), `UNSUPPORTED_MEDIA_TYPE` (415) (v0.14.0).
 - Alle skrivinger låser `inv.stock_balance` (item × location) `FOR UPDATE` før de leser
   beholdning — det er det som gjør `new_qty` trygt under samtidighet (T18).

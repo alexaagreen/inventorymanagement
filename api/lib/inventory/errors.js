@@ -1,4 +1,4 @@
-// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.17.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Error codes → HTTP status (spec §6.0) and Norwegian/English user-facing text for the UI.
 // Isomorphic: no server imports, safe in React.
@@ -26,6 +26,7 @@ export const STATUS_BY_CODE = {
   INSUFFICIENT_STOCK: 422,
   COST_REQUIRED: 422,
   LOT_REQUIRED: 422,
+  ITEM_NOT_PURCHASABLE: 422,
   OVER_RECEIPT: 422,
   PO_STATUS_INVALID: 422,
   UPSTREAM: 502,
@@ -82,6 +83,7 @@ const TEXT = {
     LOCATION_NOT_FOUND: (d) => `Fant ikke lokasjonen ${d.location || ''}`.trim(),
     SUPPLIER_NOT_FOUND: (d) => `Fant ikke leverandøren ${d.supplier || ''}`.trim(),
     RECONCILE_RUNNING: () => 'En ordreavstemming kjører allerede — vent til den er ferdig',
+    ITEM_NOT_PURCHASABLE: (d) => `${d.sku || 'Varen'} kan ikke bestilles (${d.status === 'deprecated' ? 'utgått' : 'ikke kjøp inn'}). Endre status på varen først`,
     LOT_REQUIRED: (d) => `${d.sku || 'Varen'} er batchstyrt — oppgi batchnummer eller utløpsdato`,
     LOT_NOT_FOUND: (d) => `Fant ikke batch ${d.lot || d.lot_id || ''}${d.sku ? ` for ${d.sku}` : ''}`.replace('  ', ' '),
     LOT_CONFLICT: (d) => d.given
@@ -109,6 +111,7 @@ const TEXT = {
     LOCATION_NOT_FOUND: (d) => `Location ${d.location || ''} not found`.replace('  ', ' '),
     SUPPLIER_NOT_FOUND: (d) => `Supplier ${d.supplier || ''} not found`.replace('  ', ' '),
     RECONCILE_RUNNING: () => 'An order reconcile is already running — wait for it to finish',
+    ITEM_NOT_PURCHASABLE: (d) => `${d.sku || 'This item'} cannot be ordered (${d.status === 'deprecated' ? 'deprecated' : 'do not purchase'}). Change the item status first`,
     LOT_REQUIRED: (d) => `${d.sku || 'This item'} is lot tracked — enter a lot number or an expiry date`,
     LOT_NOT_FOUND: (d) => `Lot ${d.lot || d.lot_id || ''} not found${d.sku ? ` for ${d.sku}` : ''}`.replace('  ', ' '),
     LOT_CONFLICT: (d) => d.given

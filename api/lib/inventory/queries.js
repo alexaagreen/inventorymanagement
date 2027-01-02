@@ -1,8 +1,8 @@
-// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.17.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Read queries for the list endpoints. No business logic — only filters,
 // sorting and keyset pagination over the views in schema `inv`.
-import { sql } from './rpc';
+import { rpc, sql } from './rpc';
 import { encodeCursor, decodeCursor } from './handler';
 import { InventoryError } from './errors';
 
@@ -33,10 +33,11 @@ const MOVEMENT_KIND_TYPES = {
 };
 
 // ── Items ──────────────────────────────────────────────────────────────────
-export async function listItems({ q, active, track_stock, limit, cursor }) {
+export async function listItems({ q, active, status, track_stock, limit, cursor }) {
   const w = new Where();
   if (q) w.add('(i.sku ilike ? or i.name ilike ?)', `%${q}%`, `%${q}%`);
   if (active != null) w.add('i.active = ?', active);
+  if (status) w.add('i.status = any(?)', status);
   if (track_stock != null) w.add('i.track_stock = ?', track_stock);
   const c = decodeCursor(cursor);
   if (c) w.add('upper(i.sku) > ?', c.sku);
@@ -44,7 +45,7 @@ export async function listItems({ q, active, track_stock, limit, cursor }) {
   const rank = q ? `case when upper(i.sku) = upper(${w.param(q)}) then 0 when i.sku ilike ${w.param(`${q}%`)} then 1 else 2 end,` : '';
   const rows = await sql(
     `select i.id, i.sku, i.name, i.woo_product_id, i.woo_variation_id, i.track_stock, i.active,
-            i.reorder_point, i.reorder_qty, i.attributes, i.attributes_ops, i.brand, i.image_url, i.lot_tracked, i.synced_at,
+            i.reorder_point, i.reorder_qty, i.attributes, i.attributes_ops, i.brand, i.image_url, i.status, i.lot_tracked, i.synced_at,
             s.on_hand, s.available, s.avg_cost, s.last_purchase_cost
        from inv.item i join inv.v_item_status s on s.item_id = i.id
        ${w.sql} order by ${c ? '' : rank} upper(i.sku) limit ${limit + 1}`, w.params);
@@ -58,8 +59,19 @@ export async function webhookLog({ limit = 50, result }) {
                 from inv.woo_webhook_log ${w.sql} order by id desc limit ${Math.min(limit, 500)}`, w.params);
 }
 
+// Store data on the item (written by the sync, v0.16.0). Read-only here.
+const PRODUCT_COLS = `store_type, store_status, published, brand, permalink, image_url, images, categories, tags,
+  short_description, description, weight, regular_price, sale_price, current_price, sale_from, sale_to, tax_class, product_synced_at`;
+
+/** Everything about one item: status, locations, layers, lots, suppliers, and `product` (store data). */
+export async function getItem(sku) {
+  const item = await rpc('get_item_status', [sku]);
+  const [product] = await sql(`select ${PRODUCT_COLS} from inv.v_product where item_id = $1::uuid`, [item.item_id]);
+  return { ...item, product: product || null };
+}
+
 // ── Stock ──────────────────────────────────────────────────────────────────
-export async function listStock({ skus, location, negative, below_reorder, no_supplier, supplier_id, q, active, limit, cursor, all }) {
+export async function listStock({ skus, location, negative, below_reorder, no_supplier, supplier_id, q, active, status, limit, cursor, all }) {
   const w = new Where();
   const c = decodeCursor(cursor);
   if (location) {
@@ -80,16 +92,18 @@ export async function listStock({ skus, location, negative, below_reorder, no_su
   if (no_supplier) w.add('s.track_stock and coalesce(pi.supplier_count, 0) = 0'); // untracked (rental, bundles) need none
   if (supplier_id) w.add('exists (select 1 from inv.item_supplier x where x.item_id = s.item_id and x.supplier_id = ?::uuid)', supplier_id);
   if (active != null) w.add('s.active = ?', active);
+  if (status) w.add('s.status = any(?)', status);
   if (c) w.add('upper(s.sku) > ?', c.sku);
   const rows = await sql(
-    `select s.sku, s.name, s.woo_product_id, s.woo_variation_id, s.track_stock, s.active,
+    `select s.sku, s.name, s.woo_product_id, s.woo_variation_id, s.track_stock, s.active, s.status, i.brand, i.image_url,
             s.on_hand, s.on_hand_sellable, s.allocated, s.available, s.on_order, s.next_delivery,
             s.stock_value, s.avg_cost, s.last_purchase_cost, s.last_purchase_at, s.last_movement_at,
             s.negative, s.below_reorder, s.reorder_point, s.open_consumption_qty, s.locations,
             s.lot_tracked, s.on_hand_expired, s.next_expiry::text as next_expiry,
             pi.preferred_supplier_id, pi.preferred_supplier, pi.preferred_supplier_sku, coalesce(pi.supplier_count, 0) as supplier_count,
             pi.last_supplier_id, pi.last_supplier, pi.last_unit_cost, pi.last_currency, pi.last_unit_cost_nok, pi.last_po_number
-       from inv.v_item_status s left join inv.v_item_purchase_info pi on pi.item_id = s.item_id
+       from inv.v_item_status s join inv.item i on i.id = s.item_id
+       left join inv.v_item_purchase_info pi on pi.item_id = s.item_id
        ${w.sql} order by upper(s.sku) ${all ? '' : `limit ${limit + 1}`}`, w.params);
   return all ? { data: rows, next_cursor: null } : page(rows, limit, (r) => ({ sku: r.sku.toUpperCase() }));
 }
@@ -377,7 +391,7 @@ export async function getSupplier(ref) {
     `select x.sku, i.name, x.preferred, x.supplier_sku, x.pack_qty, x.pack_name, x.pack_gtin,
             x.list_price, x.list_currency, x.lead_time_days, x.min_order_qty,
             x.last_purchase_at, x.last_unit_cost, x.last_currency, x.last_unit_cost_nok, x.qty_purchased,
-            st.on_hand, st.available, i.active
+            st.on_hand, st.available, i.active, i.status
        from inv.v_item_supplier x join inv.item i on i.id = x.item_id join inv.v_item_status st on st.item_id = x.item_id
       where x.supplier_id = $1::uuid order by upper(x.sku)`, [id]);
   const purchase_orders = await sql(
@@ -485,7 +499,7 @@ export async function listSupplierItems(ref, { from, to, q, include_inactive = f
   if (q) { params.push(`%${q}%`); extra += ` and (i.sku ilike $${params.length} or i.name ilike $${params.length} or x.supplier_sku ilike $${params.length})`; }
   const rows = await sql(
     `with mv as (${SUMMARY_SQL} and m.item_id in (select item_id from inv.item_supplier where supplier_id = $3::uuid) group by m.item_id)
-     select i.sku, i.name, i.active, i.track_stock, i.woo_product_id, i.woo_variation_id,
+     select i.sku, i.name, i.active, i.status, i.track_stock, i.woo_product_id, i.woo_variation_id,
             x.preferred, x.supplier_sku, x.pack_qty, x.pack_name, x.pack_gtin,
             x.list_price, x.list_currency, x.lead_time_days, x.min_order_qty,
             x.last_purchase_at, x.last_unit_cost, x.last_currency, x.last_unit_cost_nok, x.last_po_number, x.qty_purchased,
@@ -505,7 +519,7 @@ export async function listSupplierItems(ref, { from, to, q, include_inactive = f
 /** One item: current stock, a movement summary for the period and the movements themselves (newest first). */
 export async function itemMovements(sku, f = {}) {
   const [it] = await sql(
-    `select item_id, sku, name, active, track_stock, on_hand, available, allocated, on_order, next_delivery,
+    `select item_id, sku, name, active, status, track_stock, on_hand, available, allocated, on_order, next_delivery,
             avg_cost, stock_value, last_purchase_cost, last_purchase_at, last_movement_at, locations
        from inv.v_item_status where upper(sku) = upper($1)`, [sku]);
   if (!it) throw new InventoryError('ITEM_NOT_FOUND', `item ${sku} not found`, { sku });

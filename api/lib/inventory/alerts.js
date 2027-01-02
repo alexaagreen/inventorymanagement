@@ -1,4 +1,4 @@
-// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.17.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Slack alert when stock was corrected to 0 (spec §3.5b). The ledger records the correction in
 // inv.zero_correction; this sends ONE message per correction, asking a human to confirm or count.

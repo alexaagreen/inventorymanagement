@@ -4,7 +4,7 @@
 >
 > Erstatter rollen Cin7/DEAR har i dag for Skarpekniver (lagermaster, PO, varemottak, stock adjustment, movements). Produktmaster er WooCommerce.
 
-Status: **v0.16.0 implementert**. Nye deler er merket med versjonen de kom i (siste: produktdata på varen, §6.14). Opprinnelig dato: 2026-10-07. Eier: Alexander.
+Status: **v0.17.0 implementert**. Nye deler er merket med versjonen de kom i (siste: status og matinformasjon på varen, §6.15). Opprinnelig dato: 2026-10-07. Eier: Alexander.
 
 ---
 
@@ -88,6 +88,8 @@ Seed: `('MAIN','Hovedlager', is_default=true)`.
 | reorder_qty | numeric | |
 | attributes | jsonb default '{}' | fri (brand, kategori, …) for UI-filtre |
 | attributes_ops | jsonb default '{}' | v0.16.0: intern lekeplass for drift, §6.14. Synken rører den aldri |
+| status | text default `active` | v0.17.0: `active`, `do_not_purchase`, `deprecated`, §6.15 |
+| ingredients, allergens, storage_advice | text, text[], text | v0.17.0: matinformasjon, §6.15 |
 | attributes_store | jsonb default '{}' | v0.16.0: butikkspesifikke data fra Woo. Skrives bare av synken |
 | brand, image_url, images, permalink, categories, tags, short_description, description, regular_price, sale_price, sale_from, sale_to, tax_class, weight, store_type, store_status | | v0.16.0: produktdata fra Woo, §6.14 |
 | lot_tracked | bool default false | v0.13.0: `true` = alt som kommer inn må oppgi batch/utløpsdato (§6.11). Eies av ledgeren |
@@ -454,7 +456,7 @@ Tynt lag: valider input (zod), kall RPC via `pg`, returnér JSON. Ingen forretni
 | `UNSUPPORTED_MEDIA_TYPE` (v0.14.0) | 415 |
 | `DUPLICATE_REF` (kun når `on_conflict=error`) | 409 |
 | `LAYER_CONSUMED`, `PO_LOCKED`, `ALREADY_REVERSED`, `LANDED_COST_POSTED` (v0.12.0), `LOT_CONFLICT` (v0.13.0) | 409 |
-| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID`, `LOT_REQUIRED` (v0.13.0) | 422 |
+| `INSUFFICIENT_STOCK`, `COST_REQUIRED`, `OVER_RECEIPT`, `PO_STATUS_INVALID`, `LOT_REQUIRED` (v0.13.0), `ITEM_NOT_PURCHASABLE` (v0.17.0) | 422 |
 | annet | 500 |
 
 - **Idempotens:** skrivende kall støtter `Idempotency-Key`-header; nøkkelen lagres i `inv.idempotency_key (key pk, response jsonb, created_at)` i 24 t og samme svar returneres ved retry. Webhooks/salg er i tillegg idempotente på `(ref_type, ref_id, ref_line)`.
@@ -496,7 +498,7 @@ Nedlastbare i v0.11.0: `/stock`, `/valuation`, `/movements`, `/items/:sku/moveme
 GET  /items?q=&active=&track_stock=&limit=&cursor=
 GET  /items/:sku                              → item + status (= én rad fra v_item_status) + locations[]
 POST /items/sync                              → upsert_items_from_catalog()   (manuell/cron)
-PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, attributes_ops?, lot_tracked? }   (Woo-felt kan ikke endres her)
+PATCH /items/:sku   { reorder_point?, reorder_qty?, attributes?, attributes_ops?, lot_tracked?, status?, ingredients?, allergens?, storage_advice? }   (Woo-felt kan ikke endres her)
 
 GET  /stock?sku=&skus=A,B,C&location=&negative=1&below_reorder=1&q=&limit=&cursor=&format=csv|xlsx|pdf
      → rader fra v_item_status (eller v_stock_by_location når location= er satt)
@@ -1054,6 +1056,24 @@ Radene: `id, sku, item_name, location, status, qty, qty_undone, on_hand_before, 
 - Butikker som synker fra nettbutikkens speil (`source: 'auto'`) får produktdata for publiserte varer via webhooken eller en kjøring med `source: 'woo'`.
 
 **`inv.v_product`** har én rad per vare: produktdata, `current_price` (tilbudspris når tilbudet gjelder nå), strekkode, hovedkategori, HS-kode og opprinnelsesland fra `attributes` som egne kolonner, beholdning, kost, og siste og foretrukket leverandør. Bruk det viewet når noe trenger «alt om produktet».
+
+### 6.15 Status og matinformasjon (v0.17.0, migrasjon 0105)
+
+`inv.item.status` er butikkens egen beslutning om varen. Den settes av folk via `PATCH /items/:sku`, aldri av synken.
+
+| Status | Betyr | Ny PO-linje |
+|---|---|---|
+| `active` | kjøpes og selges som normalt | ja |
+| `do_not_purchase` | selg det som er igjen, ikke kjøp mer | `422 ITEM_NOT_PURCHASABLE` |
+| `deprecated` | utgått | `422 ITEM_NOT_PURCHASABLE` |
+
+- Ordrer som allerede har varen kan fortsatt endres og mottas. Salg, retur og justering påvirkes ikke.
+- `below_reorder` er bare sann for `active`.
+- `active` (boolean) er noe annet: om produktet finnes i nettbutikken. Den skrives av synken.
+
+`ingredients` (tekst), `allergens` (liste med navn) og `storage_advice` (tekst) eies også av ledgeren. **En tom allergenliste betyr «ikke utfylt», aldri «uten allergener».** Alle feltene er med i `v_item_status` og `v_product`. `GET /items?status=` og `GET /stock?status=` filtrerer.
+
+`GET /items/:sku` og `GET /stock/:sku` gir også `product`: nettbutikkdataene fra §6.14 (merke, priser, bilder, kategorier, tagger, tekst, vekt). De er skrivebeskyttet i API-et.
 
 ## 7. Woo-integrasjon i detalj
 
