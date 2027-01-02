@@ -1,4 +1,4 @@
-// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 //
 // Read queries for the list endpoints. No business logic — only filters,
 // sorting and keyset pagination over the views in schema `inv`.
@@ -44,7 +44,7 @@ export async function listItems({ q, active, track_stock, limit, cursor }) {
   const rank = q ? `case when upper(i.sku) = upper(${w.param(q)}) then 0 when i.sku ilike ${w.param(`${q}%`)} then 1 else 2 end,` : '';
   const rows = await sql(
     `select i.id, i.sku, i.name, i.woo_product_id, i.woo_variation_id, i.track_stock, i.active,
-            i.reorder_point, i.reorder_qty, i.attributes, i.lot_tracked, i.synced_at,
+            i.reorder_point, i.reorder_qty, i.attributes, i.attributes_ops, i.brand, i.image_url, i.lot_tracked, i.synced_at,
             s.on_hand, s.available, s.avg_cost, s.last_purchase_cost
        from inv.item i join inv.v_item_status s on s.item_id = i.id
        ${w.sql} order by ${c ? '' : rank} upper(i.sku) limit ${limit + 1}`, w.params);

@@ -1,4 +1,4 @@
-// inventory-ledger v0.15.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
+// inventory-ledger v0.16.0 — DO NOT EDIT in the shop repo; change upstream and re-install.
 import { route, qBool, qLimit, qList, qDate } from '../../../../lib/inventory/handler';
 import { saleCosts } from '../../../../lib/inventory/queries';
 import { exportFormat, sendExport, cols } from '../../../../lib/inventory/export';
